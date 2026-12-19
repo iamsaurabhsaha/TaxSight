@@ -12,6 +12,7 @@ interface AppShellProps {
   selectedSessionId: string;
   onView: (view: ViewName) => void;
   onSelectSession: (sessionId: string) => void;
+  onStart?: () => void;
   onNewReturn: () => void;
 }
 
@@ -33,6 +34,7 @@ export function AppShell({
   selectedSessionId,
   onView,
   onSelectSession,
+  onStart,
   onNewReturn,
 }: AppShellProps) {
   return (
@@ -45,6 +47,7 @@ export function AppShell({
             <span>TaxSight</span>
           </button>
 
+          {onStart && <button className="start-link" onClick={onStart}>← Change topic</button>}
           <label className="session-picker-label" htmlFor="session-picker">Current return</label>
           <select
             disabled={busy}
@@ -100,6 +103,7 @@ export function AppShell({
             onChange={event => onSelectSession(event.target.value)}>
             {sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
+          {onStart && <button className="text-button" disabled={busy} onClick={onStart}>Topics</button>}
           <button className="text-button" disabled={busy} onClick={onNewReturn}>+ New</button>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1}>{children}</main>

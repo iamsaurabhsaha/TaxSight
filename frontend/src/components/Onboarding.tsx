@@ -5,6 +5,7 @@ import type { CalculationMode, PrivacyInfo } from "../types";
 
 interface OnboardingProps {
   busy: boolean;
+  onStart?: () => void;
   onResume?: () => void;
   existingSessionCount: number;
   privacy: PrivacyInfo;
@@ -16,7 +17,7 @@ interface OnboardingProps {
   }) => Promise<void>;
 }
 
-export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBegin }: OnboardingProps) {
+export function Onboarding({ onStart, onResume, busy, existingSessionCount, privacy, onBegin }: OnboardingProps) {
   const [name, setName] = useState("My 2025 return");
   const [mode, setMode] = useState<CalculationMode>(
     privacy.configured_calculation_mode === "api" ? "external" : "local",
@@ -51,6 +52,7 @@ export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBe
 
       <section className="onboarding-form" aria-label="Set up TaxSight">
         <div className="onboarding-form__inner">
+          {onStart && <button className="text-button" type="button" onClick={onStart} disabled={busy}>← Change topic</button>}
           {onResume && <button className="text-button" type="button" onClick={onResume} disabled={busy}>← Open an existing return</button>}
           <div className="setup-intro"><span className="chat-avatar"><Icon name="savings" /></span>
             <h2>Start a 2025 tax chat</h2></div>

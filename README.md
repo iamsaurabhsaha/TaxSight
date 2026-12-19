@@ -7,6 +7,19 @@ PolicyEngine calculation, and clearly labeled what-if scenarios.
 > **Important:** TaxSight provides informational estimates. It does not prepare, sign, transmit,
 > or e-file a tax return, and it is not a substitute for a tax professional or filing software.
 
+## Choose a starting point
+
+TaxSight asks **What would you like help with?** before opening a return.
+
+- **Prepare a tax return** starts or resumes a guided 2025 estimate.
+- **Complete a specific task** opens the appropriate tool after any required return setup.
+- **Ask a general tax question** uses a built-in federal guide with links to IRS resources.
+  It works without loading your returns, creating a profile or sending messages to an AI provider.
+  The guide covers ten topics. Other questions point to the IRS Interactive Tax Assistant.
+
+Use **Change topic** in the sidebar or **Topics** on a phone to switch paths.
+Switching out of the return closes its chat and discards unsaved conversation drafts.
+
 ## Tax chat
 
 Open a return to start the guided interview. The top panel shows your current topic, progress,

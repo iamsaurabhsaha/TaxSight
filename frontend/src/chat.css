@@ -242,3 +242,64 @@
   .onboarding-form { padding-top: .5rem; }
   .setup-intro { gap: .5rem; }
 }
+
+/* Purpose selection and the return-free federal reference guide. */
+.start-link { display: block; border: 0; padding: 0; margin: -1rem .7rem 1.7rem; color: #c8dece; font-size: .82rem; background: transparent; }
+.start-link:hover { color: white; }
+.start-shell .primary-nav { margin-top: 1rem; }
+.start-shell .primary-nav svg { color: var(--lime); }
+.start-shell .chat-title > span { font-size: .9rem; }
+.welcome-status {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  border: 1px solid #d6e6d7;
+  border-radius: 15px;
+  background: #eaf2e8;
+  padding: 1rem 1.2rem;
+  font-size: .9rem;
+}
+.welcome-status > span { margin-left: auto; color: #486354; font-size: .78rem; }
+.start-shell .reply-content { flex: 1; max-width: 760px; }
+.start-shell .reply-content h2 { font-weight: 500; font-size: clamp(1.55rem,2.1vw,2.2rem); margin: .35rem 0 1rem; }
+.route-choices { display: grid; gap: .6rem; }
+.route-choices button {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  background: white;
+  border: 1px solid #d7e0d6;
+  border-radius: 14px;
+  padding: .8rem 1.1rem;
+  text-align: left;
+  color: var(--pine-800);
+  transition: border-color 150ms, box-shadow 150ms;
+}
+.route-choices button:hover { border-color: var(--pine-700); box-shadow: var(--shadow-small); }
+.route-choices strong { display: block; color: var(--ink); font-size: .96rem; }
+.route-choices small { display: block; font-size: .82rem; line-height: 1.4; color: #536c5f; margin-top: .1rem; }
+.start-shell .composer { padding-left: 1.35rem; }
+.topic-choices { margin-left: 3rem; }
+@media (max-width:900px) {
+  .start-shell .workspace { padding-bottom: env(safe-area-inset-bottom); }
+  .mobile-header select { max-width: 30vw; }
+}
+@media (max-width:640px) {
+  .welcome-status { font-size: .8rem; padding: .8rem .65rem; gap: .4rem; }
+  .welcome-status > span { font-size: .67rem; }
+  .start-shell .reply-content h2 { font-size: 1.5rem; }
+  .route-choices button { padding: .8rem; gap: .6rem; grid-template-columns: 1fr auto; }
+  .route-choices button > svg:first-child { display: none; }
+  .topic-choices { margin-left: 0; }
+  .start-shell .chat-title > span { display: none; }
+  .mobile-header .brand-lockup { font-size: 1rem; gap: .35rem; }
+  .mobile-header .text-button { font-size: .76rem; }
+}
+@media (max-height:740px) {
+  .start-shell .main-content { padding-top: 1.1rem; }
+  .start-shell .chat-title { margin-bottom: .85rem; }
+  .start-shell .conversation-bar { padding: .6rem 0; }
+  .start-shell .reply { margin-top: .6rem; }
+  .route-choices button { padding-block: .62rem; }
+}

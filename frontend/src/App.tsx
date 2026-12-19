@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "./api";
 import { AppShell } from "./components/AppShell";
+import { StartChat } from "./components/StartChat";
 import { TaxChat } from "./components/TaxChat";
 import { Dashboard } from "./components/Dashboard";
 import { Documents } from "./components/Documents";
@@ -45,7 +46,7 @@ function LoadingScreen() {
   );
 }
 
-function ConnectionScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
+function ConnectionScreen({ message, onRetry, onStart }: { message: string; onRetry: () => void; onStart: () => void }) {
   return (
     <main className="connection-screen">
       <a className="brand-lockup" href="#connection-title">
@@ -57,7 +58,7 @@ function ConnectionScreen({ message, onRetry }: { message: string; onRetry: () =
         <h1 id="connection-title">The private TaxSight service isn’t responding.</h1>
         <p>{message}</p>
         <p>Start the local web service, then retry. No return data was sent elsewhere.</p>
-        <button className="button button--primary" type="button" onClick={onRetry}>Try again</button>
+        <button className="button button--primary" type="button" onClick={onRetry}>Try again</button> <button className="text-button" onClick={onStart}>Start here</button>
       </section>
     </main>
   );
@@ -71,7 +72,8 @@ export default function App() {
   const [view, setView] = useState<ViewName>("chat");
   const [mode, setMode] = useState<CalculationMode>(storedMode);
   const [showOnboarding, setShowOnboarding] = useState(() => window.localStorage.getItem(PRIVACY_KEY) !== "true");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [destination, setDestination] = useState<ViewName | null>(null);
   const [busy, setBusy] = useState(false);
   const [fatalError, setFatalError] = useState("");
   const [notice, setNotice] = useState("");
@@ -83,7 +85,9 @@ export default function App() {
     return nextDetail;
   }, []);
 
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (target: ViewName) => {
+    setDestination(target);
+    setView(target);
     setLoading(true);
     setFatalError("");
     try {
@@ -107,12 +111,6 @@ export default function App() {
       setLoading(false);
     }
   }, [refreshDetail, selectedSessionId, showOnboarding]);
-
-  useEffect(() => {
-    void loadWorkspace();
-    // Initial connection and session discovery should only run once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -160,19 +158,19 @@ export default function App() {
       window.localStorage.setItem(SESSION_KEY, session.id);
       setSelectedSessionId(session.id);
       setShowOnboarding(false);
-      setView("chat");
+      setView(destination ?? "chat");
     } catch {
       // runOperation already exposes the actionable message.
     }
   };
 
-  const selectSession = async (sessionId: string) => {
+  const selectSession = async (sessionId: string, target: ViewName = "chat") => {
     setLoading(true);
     try {
       await refreshDetail(sessionId);
       setSelectedSessionId(sessionId);
       window.localStorage.setItem(SESSION_KEY, sessionId);
-      setView("chat");
+      setView(target);
     } catch (error) {
       setOperationError(errorMessage(error));
     } finally {
@@ -294,6 +292,7 @@ export default function App() {
       if (remaining.length) {
         await selectSession(remaining[0].id);
       } else {
+        setDestination("chat");
         window.localStorage.removeItem(SESSION_KEY);
         setShowOnboarding(true);
       }
@@ -302,19 +301,30 @@ export default function App() {
     }
   };
 
+  const startOver = () => {
+    if (!leave()) return;
+    setDestination(null);
+    setNotice("");
+    setFatalError("");
+    setDetail(null);
+    setSessions([]);
+    setShowOnboarding(window.localStorage.getItem(PRIVACY_KEY) !== "true");
+  };
+
+  if (!destination) return <StartChat onOpen={target => void loadWorkspace(target)} />;
   if (loading) return <LoadingScreen />;
-  if (fatalError) return <ConnectionScreen message={fatalError} onRetry={() => void loadWorkspace()} />;
+  if (fatalError) return <ConnectionScreen onStart={startOver} message={fatalError} onRetry={() => void loadWorkspace(destination)} />;
 
   if (showOnboarding || !detail) {
-    if (!privacy) return <ConnectionScreen message="Privacy configuration could not be loaded." onRetry={() => void loadWorkspace()} />;
+    if (!privacy) return <ConnectionScreen onStart={startOver} message="Privacy configuration could not be loaded." onRetry={() => void loadWorkspace(destination)} />;
     return (
       <>
         {operationError && <div className="global-message global-message--error" role="alert">{operationError}</div>}
-        <Onboarding onResume={sessions.length ? () => {
+        <Onboarding onStart={startOver} onResume={sessions.length ? () => {
           const existing = sessions.find(item => item.id === selectedSessionId) ?? sessions[0];
           window.localStorage.setItem(PRIVACY_KEY, "true");
           setShowOnboarding(false);
-          void selectSession(existing.id);
+          void selectSession(existing.id, destination);
         } : undefined} busy={busy} existingSessionCount={sessions.length} privacy={privacy} onBegin={createReturn} />
       </>
     );
@@ -329,9 +339,11 @@ export default function App() {
       busy={busy}
       onView={next => { if (next !== view && leave()) setView(next); }}
       onSelectSession={id => { if (leave()) void selectSession(id); }}
+      onStart={startOver}
       onNewReturn={() => {
         if (!leave()) return;
         setOperationError("");
+        setDestination("chat");
         setShowOnboarding(true);
       }}
     >
