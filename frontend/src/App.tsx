@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "./api";
 import { AppShell } from "./components/AppShell";
+import { TaxChat } from "./components/TaxChat";
 import { Dashboard } from "./components/Dashboard";
 import { Documents } from "./components/Documents";
 import { Estimate } from "./components/Estimate";
@@ -67,7 +68,7 @@ export default function App() {
   const [privacy, setPrivacy] = useState<PrivacyInfo | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState(() => window.localStorage.getItem(SESSION_KEY) ?? "");
   const [detail, setDetail] = useState<ReturnDetail | null>(null);
-  const [view, setView] = useState<ViewName>("dashboard");
+  const [view, setView] = useState<ViewName>("chat");
   const [mode, setMode] = useState<CalculationMode>(storedMode);
   const [showOnboarding, setShowOnboarding] = useState(() => window.localStorage.getItem(PRIVACY_KEY) !== "true");
   const [loading, setLoading] = useState(true);
@@ -146,32 +147,32 @@ export default function App() {
     mode: CalculationMode;
   }) => {
     try {
-      const session = await runOperation(
-        () => api.createSession({ name, tax_year: taxYear, demo }),
-        demo ? "Synthetic demo return created." : "Your local return is ready.",
-      );
-      const nextSessions = await api.listSessions();
+      const { session, nextSessions } = await runOperation(async () => {
+        const session = await api.createSession({ name, tax_year: taxYear, demo });
+        const nextSessions = await api.listSessions();
+        await refreshDetail(session.id);
+        return { session, nextSessions };
+      });
       setSessions(nextSessions);
       setMode(selectedMode);
       window.localStorage.setItem(MODE_KEY, selectedMode);
       window.localStorage.setItem(PRIVACY_KEY, "true");
       window.localStorage.setItem(SESSION_KEY, session.id);
       setSelectedSessionId(session.id);
-      await refreshDetail(session.id);
       setShowOnboarding(false);
-      setView("dashboard");
+      setView("chat");
     } catch {
       // runOperation already exposes the actionable message.
     }
   };
 
   const selectSession = async (sessionId: string) => {
-    setSelectedSessionId(sessionId);
-    window.localStorage.setItem(SESSION_KEY, sessionId);
-    setView("dashboard");
     setLoading(true);
     try {
       await refreshDetail(sessionId);
+      setSelectedSessionId(sessionId);
+      window.localStorage.setItem(SESSION_KEY, sessionId);
+      setView("chat");
     } catch (error) {
       setOperationError(errorMessage(error));
     } finally {
@@ -201,16 +202,20 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "instant" });
   };
 
+  const updateProfile = async (profile: TaxProfile) => {
+    if (!detail) throw new Error("Open a return first.");
+    await runOperation(async () => {
+      await api.saveProfile(detail.session.id, profile, detail.revision);
+      await refreshDetail(detail.session.id);
+    }, view === "chat" ? undefined : "Profile saved locally.");
+  };
+
   const saveProfile = async (profile: TaxProfile) => {
     if (!detail) return;
     try {
-      const next = await runOperation(async () => {
-        await api.saveProfile(detail.session.id, profile, detail.revision);
-        return refreshDetail(detail.session.id);
-      }, "Profile saved locally.");
+      await updateProfile(profile);
       setDirty(false);
-      if (next.savings.some(q => !q.answer)) setView("savings");
-      else setView("dashboard");
+      setView("chat");
     } catch {
       // The form remains populated so the user can retry.
     }
@@ -243,7 +248,7 @@ export default function App() {
         action === "reject" ? "Document rejected and kept out of your profile." : "Reviewed values applied to your profile.",
       );
       const next = await refreshDetail(detail.session.id);
-      if (next.savings.some(q => !q.answer)) setView("savings");
+      if (next.readiness.pending_document_count === 0) setView("chat");
     } catch (error) {
       // Keep the review drawer open with its current values.
       throw error;
@@ -251,16 +256,17 @@ export default function App() {
   };
 
   const calculate = async () => {
-    if (!detail) return;
+    if (!detail) return false;
     try {
-      if (mode === "external" && !window.confirm("Send this return’s calculation inputs to PolicyEngine for this estimate?")) return;
+      if (mode === "external" && !window.confirm("Send this return’s calculation inputs to PolicyEngine for this estimate?")) return false;
       await runOperation(async () => {
         await api.calculate(detail.session.id, mode);
         await refreshDetail(detail.session.id);
       }, "Estimate updated.");
-      setView("estimate");
+      if (view !== "chat") setView("estimate");
+      return true;
     } catch {
-      // The server message identifies any unresolved blockers.
+      return false;
     }
   };
 
@@ -329,7 +335,7 @@ export default function App() {
         setShowOnboarding(true);
       }}
     >
-      {notice && <div className="global-message global-message--success" role="status">{notice}</div>}
+      {notice && view !== "chat" && <div className="global-message global-message--success" role="status">{notice}</div>}
       {operationError && (
         <div className="global-message global-message--error" role="alert">
           <span>{operationError}</span>
@@ -344,7 +350,10 @@ export default function App() {
         </div>
       )}
 
-      {view === "dashboard" && <Dashboard detail={detail} onView={setView} onCalculate={calculate} busy={busy} />}
+      <TaxChat key={detail.session.id} active={view === "chat"} mode={mode} detail={detail}
+        busy={busy} onView={next => { if (leave()) setView(next); }} onCalculate={calculate}
+        onProfile={updateProfile} onAnswer={answerSavings} onPreview={runWhatIf} />
+      {view === "dashboard" && <Dashboard detail={detail} onView={setView} onCalculate={async () => { await calculate(); }} busy={busy} />}
       {view === "documents" && (
         <Documents
           documents={detail.documents}
@@ -368,7 +377,7 @@ export default function App() {
           scope={detail.scope}
           mode={mode}
           busy={busy}
-          onCalculate={calculate}
+          onCalculate={async () => { await calculate(); }}
           onGoToProfile={() => setView("profile")}
           onGoToDocuments={() => setView("documents")}
         />

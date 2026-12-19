@@ -1,5 +1,5 @@
 export type CalculationMode = "local" | "external";
-export type ViewName = "dashboard" | "documents" | "profile" | "estimate" | "savings" | "whatif" | "settings";
+export type ViewName = "chat" | "dashboard" | "documents" | "profile" | "estimate" | "savings" | "whatif" | "settings";
 
 export interface TaxSession {
   id: string;

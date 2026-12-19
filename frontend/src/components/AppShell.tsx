@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import type { ReactNode } from "react";
 
 import type { CalculationMode, TaxSession, ViewName } from "../types";
@@ -14,13 +15,14 @@ interface AppShellProps {
   onNewReturn: () => void;
 }
 
-const NAVIGATION: Array<{ id: ViewName; label: string; mobileLabel: string; symbol: string }> = [
-  { id: "dashboard", label: "Overview", mobileLabel: "Home", symbol: "01" },
-  { id: "documents", label: "Documents", mobileLabel: "Docs", symbol: "02" },
-  { id: "profile", label: "Profile", mobileLabel: "Profile", symbol: "03" },
-  { id: "savings", label: "Find tax savings", mobileLabel: "Savings", symbol: "04" },
-  { id: "estimate", label: "Estimate", mobileLabel: "Estimate", symbol: "05" },
-  { id: "whatif", label: "What-if", mobileLabel: "What-if", symbol: "06" },
+const NAVIGATION: Array<{ id: ViewName; label: string; mobileLabel: string }> = [
+  { id: "chat", label: "Tax chat", mobileLabel: "Chat" },
+  { id: "dashboard", label: "Overview", mobileLabel: "Home" },
+  { id: "documents", label: "Documents", mobileLabel: "Docs" },
+  { id: "profile", label: "Profile", mobileLabel: "Profile" },
+  { id: "savings", label: "Find tax savings", mobileLabel: "Savings" },
+  { id: "estimate", label: "Estimate", mobileLabel: "Estimate" },
+  { id: "whatif", label: "What-if", mobileLabel: "What-if" },
 ];
 
 export function AppShell({
@@ -34,11 +36,11 @@ export function AppShell({
   onNewReturn,
 }: AppShellProps) {
   return (
-    <div className="app-shell">
+    <div className={view === "chat" ? "app-shell chat-active" : "app-shell"}>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <aside className="sidebar">
         <div>
-          <button className="brand-lockup brand-button" type="button" onClick={() => onView("dashboard")}>
+          <button className="brand-lockup brand-button" type="button" onClick={() => onView("chat")}>
             <span className="brand-mark" aria-hidden="true">T</span>
             <span>TaxSight</span>
           </button>
@@ -65,7 +67,7 @@ export function AppShell({
                 aria-current={view === item.id ? "page" : undefined}
                 onClick={() => onView(item.id)}
               >
-                <span className="nav-item__symbol" aria-hidden="true">{item.symbol}</span>
+                <span className="nav-item__symbol" aria-hidden="true"><Icon name={item.id} /></span>
                 <span>{item.label}</span>
               </button>
             ))}
@@ -80,8 +82,8 @@ export function AppShell({
               <small>{mode === "local" ? "No calculation data sent" : "Consent required per estimate"}</small>
             </span>
           </div>
-          <button className="nav-item nav-item--settings" type="button" onClick={() => onView("settings")}>
-            <span className="nav-item__symbol" aria-hidden="true">··</span>
+          <button className="nav-item nav-item--settings" aria-current={view === "settings" ? "page" : undefined} type="button" onClick={() => onView("settings")}>
+            <span className="nav-item__symbol" aria-hidden="true"><Icon name="settings" /></span>
             <span>Privacy & data</span>
           </button>
           <button disabled={busy} className="new-return-button" type="button" onClick={onNewReturn}>+ New return</button>
@@ -90,7 +92,7 @@ export function AppShell({
 
       <div className="workspace">
         <header className="mobile-header">
-          <button className="brand-lockup brand-button" type="button" onClick={() => onView("dashboard")}>
+          <button className="brand-lockup brand-button" type="button" onClick={() => onView("chat")}>
             <span className="brand-mark" aria-hidden="true">T</span>
             <span>TaxSight</span>
           </button>
@@ -104,14 +106,14 @@ export function AppShell({
       </div>
 
       <nav className="mobile-nav" aria-label="Return sections">
-        {NAVIGATION.map((item) => (
+        {NAVIGATION.filter(item => item.id !== "dashboard").map((item) => (
           <button
             key={item.id}
             type="button"
             className={view === item.id ? "mobile-nav__item mobile-nav__item--active" : "mobile-nav__item"}
             onClick={() => onView(item.id)}
           >
-            <span aria-hidden="true">{item.symbol}</span>
+            <span aria-hidden="true"><Icon name={item.id} /></span>
             {item.mobileLabel}
           </button>
         ))}
@@ -120,7 +122,7 @@ export function AppShell({
           className={view === "settings" ? "mobile-nav__item mobile-nav__item--active" : "mobile-nav__item"}
           onClick={() => onView("settings")}
         >
-          <span aria-hidden="true">··</span>
+          <span aria-hidden="true"><Icon name="settings" /></span>
           Data
         </button>
       </nav>

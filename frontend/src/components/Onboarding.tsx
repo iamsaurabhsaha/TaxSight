@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { Icon } from "./Icon";
 import type { CalculationMode, PrivacyInfo } from "../types";
 
 interface OnboardingProps {
@@ -33,9 +34,9 @@ export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBe
         </a>
         <div className="onboarding-story__content">
           <p className="eyebrow eyebrow--light">Federal and state · Tax year 2025</p>
-          <h1 id="welcome-title">What could lower your tax bill?</h1>
+          <h1 id="welcome-title">Let’s talk through your taxes.</h1>
           <p>
-            Start with your income and household. TaxSight asks about deductions and credits you may have missed, then shows how verified amounts affect your estimate.
+            Answer one question at a time in Tax chat. You’ll see which details are missing, check for savings and preview your estimate.
           </p>
           <div className="privacy-promise">
             <span className="privacy-promise__symbol" aria-hidden="true">●</span>
@@ -45,17 +46,16 @@ export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBe
             </div>
           </div>
         </div>
-        <p className="onboarding-story__note">TaxSight provides estimates, not tax advice or filing.</p>
+        <p className="onboarding-story__note">TaxSight estimates taxes for planning. It doesn’t file returns.</p>
       </section>
 
       <section className="onboarding-form" aria-label="Set up TaxSight">
         <div className="onboarding-form__inner">
           {onResume && <button className="text-button" type="button" onClick={onResume} disabled={busy}>← Open an existing return</button>}
-          <p className="step-label">Private setup · about 2 minutes</p>
-          <h2>Set up your 2025 return</h2>
+          <div className="setup-intro"><span className="chat-avatar"><Icon name="savings" /></span>
+            <h2>Start a 2025 tax chat</h2></div>
           <p className="section-intro">
-            Start locally. You can change this choice later and TaxSight will always tell you before data leaves
-            your device.
+            Choose where to calculate. You can change this later in Privacy &amp; data.
           </p>
 
           <fieldset className="choice-grid">
@@ -136,7 +136,7 @@ export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBe
               disabled={!canContinue || busy}
               onClick={() => onBegin({ name: name.trim(), taxYear: 2025, demo: false, mode })}
             >
-              {busy ? "Creating your workspace…" : "Create my return"}
+              {busy ? "Creating your workspace…" : "Create return and start chat"}
             </button>
             <button
               className="button button--quiet button--wide"

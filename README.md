@@ -7,6 +7,26 @@ PolicyEngine calculation, and clearly labeled what-if scenarios.
 > **Important:** TaxSight provides informational estimates. It does not prepare, sign, transmit,
 > or e-file a tax return, and it is not a substitute for a tax professional or filing software.
 
+## Tax chat
+
+Open a return to start the guided interview. The top panel shows your current topic, progress,
+and separate federal and state balances after calculation. Expand **Pending** to see missing
+information and jump to a savings question. Use the left sidebar or phone navigation to open
+documents, edit your profile, or compare scenarios.
+
+- Type a reply and press Enter, or select a suggested answer. Try “What’s pending?”, “Show my profile”,
+  “Student loan interest” or “Help”. This is a rules-based interview for the current return.
+  It runs without an AI service and cannot answer arbitrary tax questions.
+- Filing status, age and state save as you answer. For a first W-2, enter the amounts one box at a time
+  and choose **Save W-2** after reviewing the totals. Use **Profile** for dependents, additional
+  income and corrections. The paperclip opens **Documents** for upload and review.
+- **Create estimate** keeps you in the conversation. Choose **View estimate** for the full
+  calculation, limitations and PDF.
+- The transcript stays in memory while you visit other tools for this return. Refreshing,
+  switching returns or clearing the chat drops the messages and drafts. Saved return details
+  and follow-ups remain. Revisions to the return invalidate unsaved comparisons.
+  Leave Social Security numbers and bank details out of messages.
+
 ## Find tax savings
 
 After you save a complete profile or finish reviewing uploaded forms, TaxSight asks about possible
@@ -23,7 +43,7 @@ The terminal interview offers the same review before calculation. No AI service 
 - Financial changes hide the old estimate and prevent downloading its PDF. Recalculate to refresh
   the federal and state balances. Each jurisdiction is settled separately.
 
-Try the synthetic demo. Select **Student loan interest**, choose **Yes**, enter **1000** and
+Try the synthetic demo. Type **Student loan interest**, choose **Yes**, then send **1000** to
 preview the change. Select **Back** to leave the profile untouched, or verify and save the amount.
 See [the screening rules and limitations](docs/SAVINGS.md).
 
@@ -62,7 +82,7 @@ The first launch can migrate an existing database. Back up existing returns befo
 For a separate test workspace, run `TAX_PREP_DB_PATH="$PWD/.test-data/demo.db" taxsight ui`.
 
 TaxSight starts in device-only mode. Manual entry and local tax calculation do not require an LLM.
-Document extraction and the conversational interview use local Ollama by default.
+Document extraction and the conversational CLI use local Ollama by default.
 
 ## The local workflow
 

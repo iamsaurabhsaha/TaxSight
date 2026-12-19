@@ -15,7 +15,7 @@ interface Props {
 
 const labels = { no: "No", checked: "Checked", follow_up: "Review later" };
 
-function Impact({ result }: { result: WhatIfResult }) {
+export function Impact({ result }: { result: WhatIfResult }) {
   const change = Math.round(result.difference.total_tax_change * 100) / 100;
   const { baseline, scenario } = result;
   const total = (r: typeof baseline) => formatCurrency(r.total_federal_tax + r.total_state_tax, 2);
