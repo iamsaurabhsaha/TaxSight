@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ai_tax_prep import __version__
 from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.session import SessionManager
 from ai_tax_prep.core.tax_profile import (
@@ -38,7 +39,11 @@ from ai_tax_prep.documents.schemas import (
     DOC_TYPE_SCHEMAS,
     Consolidated1099Data,
 )
-from ai_tax_prep.tax.engine import TaxEngine
+from ai_tax_prep.export.pdf_report import render_report
+from ai_tax_prep.tax.capabilities import assess_tax_profile
+from ai_tax_prep.tax.deductions import find_deductions_and_credits
+from ai_tax_prep.tax.engine import TaxCalculationUnavailableError, TaxEngine, financial_hash
+from ai_tax_prep.tax.savings import apply_savings_amount, savings_questions
 
 API_PREFIX = "/api"
 ALLOWED_UPLOAD_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
@@ -69,6 +74,12 @@ class CalculationRequest(BaseModel):
 
 class WhatIfRequest(CalculationRequest):
     changes: dict[str, float | str | bool] = Field(default_factory=dict)
+
+
+class SavingsRequest(BaseModel):
+    answer: Literal["no", "follow_up", "checked", "reopen", "apply"]
+    amount: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+    revision: str
 
 
 class UploadDocumentRequest(BaseModel):
@@ -162,6 +173,7 @@ def _document_field_schema(doc_type: str) -> list[dict[str, str]]:
                 "name": name,
                 "label": name.replace("_", " ").title(),
                 "description": model_field.description or "",
+                "kind": {float: "money", bool: "boolean"}.get(model_field.annotation, "text"),
             }
         )
     return fields
@@ -193,7 +205,7 @@ def _list_documents(session_id: str) -> list[dict[str, Any]]:
     return [_serialize_document(document) for document in documents]
 
 
-def _latest_result(session_id: str) -> dict[str, Any] | None:
+def _latest_result(session_id: str, profile: TaxProfile, documents: list[dict]) -> dict[str, Any] | None:
     db = get_session_factory()()
     try:
         result = (
@@ -202,13 +214,19 @@ def _latest_result(session_id: str) -> dict[str, Any] | None:
             .order_by(CalculationResult.created_at.desc())
             .first()
         )
-        if result is None:
+        if result is None or any(d["needs_review"] for d in documents):
             return None
+        if result.input_hash != financial_hash(profile) or result.app_version != __version__:
+            return None
+        data = _load_json_object(result.result_data)
+        if not data.get("success") or data.get("input_hash") != result.input_hash:
+            return None
+        data["deduction_credit_suggestions"] = find_deductions_and_credits(profile, data)
         return {
             "id": result.id,
             "engine_used": result.engine_used,
             "created_at": _as_iso(result.created_at),
-            "result": _load_json_object(result.result_data),
+            "result": data,
         }
     finally:
         db.close()
@@ -220,7 +238,7 @@ def _gross_income(profile: TaxProfile) -> float:
         + profile.income.total_self_employment()
         + profile.income.total_interest()
         + profile.income.total_dividends()
-        + profile.income.total_capital_gains()
+        + profile.federal_capital_income()
         + profile.income.total_rental()
         + profile.income.total_retirement()
         + profile.income.other_income
@@ -242,6 +260,8 @@ def _scope(profile: TaxProfile) -> dict[str, Any]:
     if profile.use_itemized or profile.itemized_deductions.total() > 0:
         limited_items.append("itemized deductions")
 
+    if not limited_items and assess_tax_profile(profile)["warnings"]:
+        limited_items.append("household or deduction eligibility")
     return {
         "level": "limited_estimate" if limited_items else "guided_estimate",
         "label": "Limited estimate" if limited_items else "Guided estimate",
@@ -255,29 +275,31 @@ def _scope(profile: TaxProfile) -> dict[str, Any]:
     }
 
 
-def _readiness(profile: TaxProfile, documents: list[dict[str, Any]], has_estimate: bool) -> dict[str, Any]:
-    blockers: list[str] = []
-    if not profile.personal_info.filing_status:
-        blockers.append("Choose a filing status.")
-    if not profile.personal_info.state_of_residence:
-        blockers.append("Choose a state of residence.")
+def _readiness(
+    profile: TaxProfile, documents: list[dict[str, Any]], has_estimate: bool, agi: float | None = None
+) -> dict[str, Any]:
+    mode = get_settings().pe_mode
+    if mode == "local" and importlib.util.find_spec("policyengine_us") is None:
+        mode = "fallback"
+    blockers = assess_tax_profile(profile, mode)["blockers"]
     if _gross_income(profile) <= 0:
         blockers.append("Add at least one source of income.")
 
+    profile_complete = not blockers
     pending_documents = [document for document in documents if document["needs_review"]]
     if pending_documents:
         blockers.append(f"Review {len(pending_documents)} document(s) before calculating.")
 
-    profile_complete = bool(profile.personal_info.filing_status and profile.personal_info.state_of_residence)
     documents_complete = bool(documents) and not pending_documents
     ready = not blockers
 
+    remaining = sum(not q.answer for q in savings_questions(profile, agi)) if ready else 0
     checklist = [
         {
             "id": "privacy",
             "title": "Privacy choice",
             "status": "complete",
-            "detail": "Your browser remembers this device-only preference.",
+            "detail": "Review calculation and document settings under Privacy & data.",
         },
         {
             "id": "profile",
@@ -294,12 +316,18 @@ def _readiness(profile: TaxProfile, documents: list[dict[str, Any]], has_estimat
         {
             "id": "review",
             "title": "Review and confirm",
-            "status": "blocked" if pending_documents else ("complete" if documents else "ready"),
+            "status": "blocked" if pending_documents else "complete",
             "detail": (
                 f"{len(pending_documents)} document(s) still need attention."
                 if pending_documents
                 else "No unresolved document fields."
             ),
+        },
+        {
+            "id": "savings",
+            "title": "Find tax savings",
+            "status": ("ready" if remaining else "complete") if ready else "blocked",
+            "detail": "Review potential deductions and credits. You can estimate at any time once ready.",
         },
         {
             "id": "estimate",
@@ -451,23 +479,11 @@ def _validate_engine_request(mode: str) -> None:
         )
 
 
-def _persist_latest_result(session_id: str, result_data: dict[str, Any]) -> None:
-    """Keep web-added consent and disclaimer provenance in calculation history."""
-    db = get_session_factory()()
+def _save_checked(manager: SessionManager, session_id: str, profile: TaxProfile, revision: str | None):
     try:
-        result = (
-            db.query(CalculationResult)
-            .filter(CalculationResult.session_id == session_id)
-            .order_by(CalculationResult.created_at.desc())
-            .first()
-        )
-        if result is None:
-            return
-        result.result_data = json.dumps(result_data)
-        result.warnings = json.dumps(result_data.get("warnings", []))
-        db.commit()
-    finally:
-        db.close()
+        manager.save_tax_profile(session_id, profile, expected=revision)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def create_app() -> FastAPI:
@@ -487,7 +503,7 @@ def create_app() -> FastAPI:
     ]
     app = FastAPI(
         title="TaxSight Local API",
-        version="0.1.0",
+        version=__version__,
         description="Local-only API adapter for the TaxSight graphical experience.",
     )
     app.add_middleware(
@@ -499,7 +515,7 @@ def create_app() -> FastAPI:
         allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "If-Match"],
     )
 
     @app.middleware("http")
@@ -511,7 +527,13 @@ def create_app() -> FastAPI:
                 status_code=403,
                 content={"detail": "TaxSight only accepts requests from its local interface."},
             )
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path.startswith(API_PREFIX):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
     @app.get(f"{API_PREFIX}/health")
     def health() -> dict[str, Any]:
@@ -542,7 +564,7 @@ def create_app() -> FastAPI:
             "external_calculation_available": settings.external_policyengine_enabled,
             "calculation_status": calculation_status,
             "max_document_size_mb": settings.max_document_size_mb,
-            "raw_document_retention": False,
+            "raw_document_retention": settings.store_raw_ocr_text,
             "calculation_modes": {
                 "local": (
                     "Uses an installed local PolicyEngine package when available; otherwise a simplified fallback."
@@ -572,14 +594,19 @@ def create_app() -> FastAPI:
         session = _session_or_404(manager, session_id)
         profile = manager.get_tax_profile(session_id)
         documents = _list_documents(session_id)
-        latest = _latest_result(session_id)
+        latest = _latest_result(session_id, profile, documents)
+        agi = latest["result"]["agi"] if latest else None
+        readiness = _readiness(profile, documents, latest is not None, agi)
+        questions = savings_questions(profile, agi) if readiness["ready_to_calculate"] else []
         return {
+            "revision": profile.revision(),
+            "savings": questions,
             "session": _serialize_session(session),
             "profile": profile.model_dump(mode="json"),
             "documents": documents,
             "latest_estimate": latest,
             "scope": _scope(profile),
-            "readiness": _readiness(profile, documents, latest is not None),
+            "readiness": readiness,
         }
 
     @app.delete(f"{API_PREFIX}/sessions/{{session_id}}", status_code=status.HTTP_204_NO_CONTENT)
@@ -605,16 +632,42 @@ def create_app() -> FastAPI:
         session_id: str,
         profile: TaxProfile,
         manager: ManagerDependency,
+        request: Request,
     ) -> dict[str, Any]:
         session = _session_or_404(manager, session_id)
         profile.tax_year = session.tax_year
-        manager.save_tax_profile(session_id, profile)
+        _save_checked(manager, session_id, profile, request.headers.get("if-match"))
         documents = _list_documents(session_id)
         return {
             "profile": profile.model_dump(mode="json"),
             "scope": _scope(profile),
-            "readiness": _readiness(profile, documents, _latest_result(session_id) is not None),
+            "readiness": _readiness(profile, documents, _latest_result(session_id, profile, documents) is not None),
         }
+
+    @app.patch(f"{API_PREFIX}/sessions/{{session_id}}/savings/{{key}}")
+    def answer_savings(session_id: str, key: str, payload: SavingsRequest, manager: ManagerDependency):
+        _session_or_404(manager, session_id)
+        profile = manager.get_tax_profile(session_id)
+        if payload.revision != profile.revision():
+            raise HTTPException(409, "The profile has changed. Reload to review the updated return.")
+        if not _readiness(profile, _list_documents(session_id), False)["ready_to_calculate"]:
+            raise HTTPException(409, "Resolve outstanding profile and document checks first.")
+        if not any(q.id == key for q in savings_questions(profile)):
+            raise HTTPException(422, "This question is no longer available.")
+        answers = profile.interview_state.savings_answers
+        if payload.answer == "apply":
+            if payload.amount is None:
+                raise HTTPException(422, "Verify the annual amount first.")
+            try:
+                apply_savings_amount(profile, key, payload.amount)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        elif payload.answer == "reopen":
+            answers.pop(key, None)
+        else:
+            answers[key] = payload.answer
+        _save_checked(manager, session_id, profile, payload.revision)
+        return get_session(session_id, manager)
 
     @app.get(f"{API_PREFIX}/sessions/{{session_id}}/documents")
     def list_documents(session_id: str, manager: ManagerDependency) -> list[dict[str, Any]]:
@@ -659,7 +712,20 @@ def create_app() -> FastAPI:
     @app.get(f"{API_PREFIX}/sessions/{{session_id}}/estimate")
     def get_estimate(session_id: str, manager: ManagerDependency) -> dict[str, Any] | None:
         _session_or_404(manager, session_id)
-        return _latest_result(session_id)
+        return _latest_result(session_id, manager.get_tax_profile(session_id), _list_documents(session_id))
+
+    @app.get(f"{API_PREFIX}/sessions/{{session_id}}/estimate/{{estimate_id}}/report.pdf")
+    def download_report(session_id: str, estimate_id: str, manager: ManagerDependency):
+        latest = get_estimate(session_id, manager)
+        if not latest or latest["id"] != estimate_id:
+            raise HTTPException(409, "The estimate changed. Recalculate before downloading.")
+        result = latest["result"]
+        pdf = render_report(result, TaxEngine(session_id).explain_results(result))
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="TaxSight-2025.pdf"'},
+        )
 
     @app.post(f"{API_PREFIX}/sessions/{{session_id}}/estimate")
     def calculate_estimate(
@@ -680,15 +746,17 @@ def create_app() -> FastAPI:
         _validate_engine_request(payload.mode)
         engine = TaxEngine(session_id)
         try:
-            result = engine.calculate(profile)
+            result = engine.calculate(profile, persist=False)
+        except TaxCalculationUnavailableError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Calculation could not be completed: {exc}") from exc
 
         scope = _scope(profile)
         result["warnings"] = _calculation_warnings(result, payload.mode, scope)
         result["calculation_mode"] = payload.mode
-        _persist_latest_result(session_id, result)
-        return {"result": result, "scope": scope, "readiness": readiness}
+        engine.save_result(profile, result)
+        return {"result": result, "scope": scope, "readiness": _readiness(profile, documents, True, result["agi"])}
 
     @app.post(f"{API_PREFIX}/sessions/{{session_id}}/what-if")
     def calculate_what_if(
@@ -703,15 +771,7 @@ def create_app() -> FastAPI:
         if not readiness["ready_to_calculate"]:
             raise HTTPException(status_code=409, detail={"message": "Resolve blockers first.", **readiness})
 
-        allowed_changes = {
-            "ira_contribution",
-            "hsa_contribution",
-            "additional_income",
-            "charitable_donation",
-            "retirement_contribution",
-            "use_itemized",
-        }
-        changes = {key: value for key, value in payload.changes.items() if key in allowed_changes}
+        changes = payload.changes
         if not changes:
             raise HTTPException(status_code=400, detail="Add at least one what-if change.")
 
@@ -719,6 +779,8 @@ def create_app() -> FastAPI:
         engine = TaxEngine(session_id)
         try:
             comparison = engine.what_if(profile, changes)
+        except (ValueError, TaxCalculationUnavailableError) as exc:
+            raise HTTPException(422, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Scenario could not be completed: {exc}") from exc
         comparison["baseline"]["warnings"] = _calculation_warnings(

@@ -1,5 +1,5 @@
 export type CalculationMode = "local" | "external";
-export type ViewName = "dashboard" | "documents" | "profile" | "estimate" | "whatif" | "settings";
+export type ViewName = "dashboard" | "documents" | "profile" | "estimate" | "savings" | "whatif" | "settings";
 
 export interface TaxSession {
   id: string;
@@ -86,6 +86,7 @@ export interface TaxProfile {
 }
 
 export interface DocumentField {
+  kind: "money" | "boolean" | "text";
   name: string;
   label: string;
   description: string;
@@ -95,6 +96,7 @@ export interface TaxDocument {
   id: string;
   doc_type: string;
   doc_type_label: string;
+  duplicate?: boolean;
   filename: string;
   original_filename: string;
   confidence: number | null;
@@ -185,6 +187,8 @@ export interface LatestEstimate {
 }
 
 export interface ReturnDetail {
+  revision: string;
+  savings: SavingsQuestion[];
   session: TaxSession;
   profile: TaxProfile;
   documents: TaxDocument[];
@@ -207,7 +211,7 @@ export interface WhatIfResult {
 }
 
 export const DOCUMENT_TYPES = [
-  ["unclassified", "I’ll classify it later"],
+  ["unclassified", "Detect automatically"],
   ["w2", "W-2 — wages"],
   ["1099_int", "1099-INT — interest"],
   ["1099_div", "1099-DIV — dividends"],
@@ -217,3 +221,17 @@ export const DOCUMENT_TYPES = [
   ["1098_e", "1098-E — student loan interest"],
   ["consolidated_1099", "Consolidated 1099"],
 ] as const;
+
+export type SavingsDecision = "no" | "follow_up" | "checked" | "apply" | "reopen";
+
+export interface SavingsQuestion {
+  id: string;
+  title: string;
+  prompt: string;
+  reason: string;
+  guidance: string;
+  source: string;
+  section: "adjustments" | "itemized_deductions" | null;
+  maximum: number | null;
+  answer: "no" | "follow_up" | "checked" | null;
+}

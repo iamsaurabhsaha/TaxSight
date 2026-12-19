@@ -126,6 +126,27 @@ def assess_tax_profile(profile: TaxProfile, engine_mode: str | None = None) -> d
                 f"The limited fallback does not support {state} state tax; enable the local PolicyEngine calculation."
             )
 
+    for index, dividend in enumerate(profile.income.dividends, 1):
+        if dividend.qualified_dividends > dividend.ordinary_dividends:
+            blockers.append(f"Dividend {index}: qualified dividends (1b) cannot exceed ordinary dividends (1a).")
+    if (
+        any(
+            w.state.strip() and w.state.strip().upper() != state and (w.state_withholding or w.state_wages)
+            for w in profile.income.w2s
+        )
+        and state in US_STATE_CODES
+    ):
+        blockers.append("W-2 state amounts differ from your residence. Multi-state allocation is unsupported.")
+    if profile.income.self_employment:
+        warnings.append("Self-employment is estimate-only. Verify business expenses, payroll taxes and eligibility.")
+    if profile.income.retirement:
+        warnings.append("Verify retirement basis, taxable amounts and exceptions before relying on this estimate.")
+    if profile.income.capital_gains:
+        warnings.append(
+            "Verify capital gain holding periods and basis. Loss carryovers and wash sale adjustments require review."
+        )
+    if profile.adjustments.ira_contributions or profile.adjustments.hsa_contributions:
+        warnings.append("Verify eligibility, limits and workplace coverage. Exclude pre-tax payroll deposits.")
     if profile.income.rental:
         warnings.append(
             "Rental income is estimate-only because passive-loss, depreciation, and at-risk details are not collected."

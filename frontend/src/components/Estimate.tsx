@@ -1,7 +1,12 @@
+import { api } from "../api";
+import { Balances } from "./Balances";
 import { formatCurrency, formatDate, formatPercent, humanize } from "../lib/format";
 import type { CalculationMode, LatestEstimate, Readiness, ScopeInfo } from "../types";
 
 interface EstimateProps {
+  sessionId: string;
+  onSavings: () => void;
+  followUp: string[];
   estimate: LatestEstimate | null;
   readiness: Readiness;
   scope: ScopeInfo;
@@ -16,13 +21,13 @@ function BreakdownRow({ label, value, emphasis = false }: { label: string; value
   return (
     <div className={emphasis ? "breakdown-row breakdown-row--emphasis" : "breakdown-row"}>
       <span>{label}</span>
-      <strong>{formatCurrency(value)}</strong>
+      <strong>{formatCurrency(value, 2)}</strong>
     </div>
   );
 }
 
 export function Estimate({
-  estimate,
+  estimate, sessionId, onSavings, followUp,
   readiness,
   scope,
   mode,
@@ -60,7 +65,7 @@ export function Estimate({
           <div className="button-row">
             {readiness.ready_to_calculate ? (
               <button className="button button--primary" type="button" disabled={busy} onClick={onCalculate}>
-                {busy ? "Calculating…" : "Create local estimate"}
+                {busy ? "Calculating…" : "Create estimate"}
               </button>
             ) : (
               <>
@@ -90,14 +95,16 @@ export function Estimate({
           <h1>Your estimate, with the work shown.</h1>
           <p>Calculated {formatDate(estimate.created_at)} · {humanize(result.engine_used)}</p>
         </div>
+        <div className="button-row">
+        <a className="button button--primary" href={api.reportUrl(sessionId, estimate.id)} download>Download PDF</a>
         <button className="button button--secondary" type="button" disabled={busy} onClick={onCalculate}>
           {busy ? "Recalculating…" : "Recalculate"}
-        </button>
+        </button></div>
       </header>
 
       <section className={`estimate-hero ${amount < 0 ? "estimate-hero--owed" : ""}`}>
-        <p>{amount >= 0 ? "Estimated combined refund" : "Estimated combined amount owed"}</p>
-        <h2>{formatCurrency(Math.abs(amount))}</h2>
+        <p>{amount >= 0 ? "Net positive balance" : "Net negative balance"}</p>
+        <h2>{formatCurrency(Math.abs(amount), 2)}</h2>
         <div className="estimate-hero__meta">
           <span>{humanize(result.filing_status)}</span>
           <span>{result.state}</span>
@@ -107,10 +114,16 @@ export function Estimate({
         <strong className="estimate-watermark">ESTIMATE · NOT FOR FILING</strong>
       </section>
 
+      <Balances result={result} />
+      <section className="savings-callout">
+        <div><h2>{followUp.length ? "Saved for follow-up" : "Did you miss a deduction?"}</h2>
+        <p>{followUp.length ? followUp.join(" · ") : "Check for savings based on your current return."}</p></div>
+        <button className="button button--secondary" onClick={onSavings}>Review savings →</button>
+      </section>
       <div className="estimate-layout">
         <section className="panel breakdown-panel" aria-labelledby="breakdown-title">
           <div className="panel-heading">
-            <div><p className="eyebrow">Calculation path</p><h2 id="breakdown-title">From income to {amount >= 0 ? "refund" : "amount owed"}</h2></div>
+            <div><p className="eyebrow">Calculation path</p><h2 id="breakdown-title">Income, tax and payments</h2></div>
           </div>
           <div className="breakdown-group">
             <h3>1. Income</h3>
@@ -138,8 +151,8 @@ export function Estimate({
             <BreakdownRow label="Total payments" value={payments} emphasis />
           </div>
           <div className="breakdown-total">
-            <span>{payments >= totalTax ? "Estimated refund" : "Estimated amount owed"}</span>
-            <strong>{formatCurrency(Math.abs(payments - totalTax))}</strong>
+            <span>{amount >= 0 ? "Net positive balance" : "Net negative balance"}</span>
+            <strong>{formatCurrency(Math.abs(amount), 2)}</strong>
           </div>
         </section>
 
@@ -162,7 +175,7 @@ export function Estimate({
                   <div key={String(label)}>
                     <span>{label}</span>
                     <div><i style={{ width: `${Math.max(3, (value / maxBar) * 100)}%` }} /></div>
-                    <strong>{formatCurrency(value)}</strong>
+                    <strong>{formatCurrency(value, 2)}</strong>
                   </div>
                 );
               })}

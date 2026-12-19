@@ -4,6 +4,7 @@ import { formatCurrency, formatDate } from "../lib/format";
 import { DOCUMENT_TYPES, type TaxDocument } from "../types";
 
 interface DocumentsProps {
+  externalProvider?: string;
   documents: TaxDocument[];
   maxDocumentSizeMb: number;
   busy: boolean;
@@ -21,7 +22,7 @@ function displayValue(value: string | number | boolean | null): string {
   return value == null || value === "" ? "Not entered" : String(value);
 }
 
-export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onReview }: DocumentsProps) {
+export function Documents({ externalProvider, documents, maxDocumentSizeMb, busy, onUpload, onReview }: DocumentsProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [docType, setDocType] = useState("unclassified");
@@ -37,7 +38,7 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
   const openReview = (document: TaxDocument) => {
     const seeded: Record<string, string | number | boolean | null> = { ...document.extracted_data };
     for (const field of document.field_schema) {
-      if (!(field.name in seeded)) seeded[field.name] = "";
+      if (!(field.name in seeded)) seeded[field.name] = field.kind === "money" ? 0 : field.kind === "boolean" ? false : "";
     }
     setReviewData(seeded);
     setActiveId(document.id);
@@ -50,6 +51,7 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
     } catch {
       return;
     }
+    setAllowExternalProcessing(false);
     setSelectedFile(null);
     if (inputRef.current) inputRef.current.value = "";
   };
@@ -69,6 +71,7 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
       Object.entries(reviewData).map(([key, value]) => {
         if (typeof value !== "string") return [key, value];
         const trimmed = value.trim();
+        if (activeDocument.field_schema.find(f => f.name === key)?.kind !== "money") return [key, trimmed];
         if (trimmed !== "" && /^-?\d+(\.\d+)?$/.test(trimmed.replaceAll(",", ""))) {
           return [key, Number(trimmed.replaceAll(",", ""))];
         }
@@ -116,7 +119,7 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
               ref={inputRef}
               type="file"
               accept=".pdf,.png,.jpg,.jpeg,.webp"
-              onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
+              disabled={busy} onChange={(event) => { setAllowExternalProcessing(false); setSelectedFile(event.target.files?.[0] ?? null); }}
             />
             <span className="button button--secondary">Choose file</span>
             <span className="file-control__name">{selectedFile?.name ?? "No file selected"}</span>
@@ -124,23 +127,22 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
           <button
             className="button button--primary"
             type="button"
-            disabled={!selectedFile || busy}
+            disabled={!selectedFile || busy || (!!externalProvider && !allowExternalProcessing)}
             onClick={submitUpload}
           >
             {busy ? "Processing…" : "Process for review"}
           </button>
         </div>
-        <label className="consent-row upload-consent">
+        {externalProvider && <label className="consent-row upload-consent">
           <input
             type="checkbox"
             checked={allowExternalProcessing}
             onChange={(event) => setAllowExternalProcessing(event.target.checked)}
           />
           <span>
-            Allow the configured external AI provider to process this document if TaxSight is not configured for
-            local Ollama. Raw bytes are discarded after processing either way.
+            Allow {externalProvider} to process this document outside this device for this upload.
           </span>
-        </label>
+        </label>}
         <p className="upload-panel__privacy">
           <strong>Staged review:</strong> TaxSight attempts extraction, stores only the review record by default, and
           requires your accept, correction, or rejection before profile values change.
@@ -211,7 +213,7 @@ export function Documents({ documents, maxDocumentSizeMb, busy, onUpload, onRevi
               <span aria-hidden="true">!</span>
               <p>
                 Compare every field with the original document. Accepting or correcting applies the validated values
-                to your profile exactly once; rejecting keeps them out.
+                to your profile. Reject records you already entered manually.
               </p>
             </div>
 

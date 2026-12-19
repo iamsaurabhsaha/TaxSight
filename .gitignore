@@ -47,3 +47,13 @@ frontend/dist/
 
 # Alembic
 alembic/versions/*.pyc
+
+# Local previews and SQLite journals
+.test-data/
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm

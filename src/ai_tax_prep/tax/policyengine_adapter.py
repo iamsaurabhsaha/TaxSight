@@ -96,13 +96,10 @@ def build_household(profile: TaxProfile) -> dict:
         "non_qualified_dividend_income": {
             tax_year: profile.income.total_dividends() - profile.income.total_qualified_dividends()
         },
-        "long_term_capital_gains": {
-            tax_year: sum(c.gain_loss for c in profile.income.capital_gains if c.is_long_term and c.gain_loss > 0)
-        },
+        "long_term_capital_gains": {tax_year: sum(c.gain_loss for c in profile.income.capital_gains if c.is_long_term)},
         "short_term_capital_gains": {
-            tax_year: sum(c.gain_loss for c in profile.income.capital_gains if not c.is_long_term and c.gain_loss > 0)
+            tax_year: sum(c.gain_loss for c in profile.income.capital_gains if not c.is_long_term)
         },
-        "capital_losses": {tax_year: abs(sum(c.gain_loss for c in profile.income.capital_gains if c.gain_loss < 0))},
         "rental_income": {tax_year: profile.income.total_rental()},
         "taxable_pension_income": {tax_year: profile.income.total_retirement()},
         "tax_exempt_interest_income": {tax_year: sum(i.amount for i in profile.income.interest if i.is_tax_exempt)},

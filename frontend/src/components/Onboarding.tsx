@@ -4,6 +4,7 @@ import type { CalculationMode, PrivacyInfo } from "../types";
 
 interface OnboardingProps {
   busy: boolean;
+  onResume?: () => void;
   existingSessionCount: number;
   privacy: PrivacyInfo;
   onBegin: (options: {
@@ -14,7 +15,7 @@ interface OnboardingProps {
   }) => Promise<void>;
 }
 
-export function Onboarding({ busy, existingSessionCount, privacy, onBegin }: OnboardingProps) {
+export function Onboarding({ onResume, busy, existingSessionCount, privacy, onBegin }: OnboardingProps) {
   const [name, setName] = useState("My 2025 return");
   const [mode, setMode] = useState<CalculationMode>(
     privacy.configured_calculation_mode === "api" ? "external" : "local",
@@ -31,17 +32,16 @@ export function Onboarding({ busy, existingSessionCount, privacy, onBegin }: Onb
           <span>TaxSight</span>
         </a>
         <div className="onboarding-story__content">
-          <p className="eyebrow eyebrow--light">Your tax picture, clearly</p>
-          <h1 id="welcome-title">Understand the numbers before you act on them.</h1>
+          <p className="eyebrow eyebrow--light">Federal and state · Tax year 2025</p>
+          <h1 id="welcome-title">What could lower your tax bill?</h1>
           <p>
-            Organize your information, check every important figure, and explore an informational estimate in
-            one calm, private workspace.
+            Start with your income and household. TaxSight asks about deductions and credits you may have missed, then shows how verified amounts affect your estimate.
           </p>
           <div className="privacy-promise">
             <span className="privacy-promise__symbol" aria-hidden="true">●</span>
             <div>
               <strong>No account. No telemetry.</strong>
-              <span>Your return stays on this device unless you explicitly choose an external calculation.</span>
+              <span>Calculations and document processing stay local unless you authorize external services.</span>
             </div>
           </div>
         </div>
@@ -50,8 +50,9 @@ export function Onboarding({ busy, existingSessionCount, privacy, onBegin }: Onb
 
       <section className="onboarding-form" aria-label="Set up TaxSight">
         <div className="onboarding-form__inner">
+          {onResume && <button className="text-button" type="button" onClick={onResume} disabled={busy}>← Open an existing return</button>}
           <p className="step-label">Private setup · about 2 minutes</p>
-          <h2>Choose how TaxSight works for you</h2>
+          <h2>Set up your 2025 return</h2>
           <p className="section-intro">
             Start locally. You can change this choice later and TaxSight will always tell you before data leaves
             your device.
@@ -151,7 +152,7 @@ export function Onboarding({ busy, existingSessionCount, privacy, onBegin }: Onb
               Explore with synthetic demo data
             </button>
           </div>
-          <p className="onboarding-assurance">Synthetic demo data contains no real personal information.</p>
+          <p className="onboarding-assurance">The demo uses fictional figures. Estimates are for planning only.</p>
         </div>
       </section>
     </main>

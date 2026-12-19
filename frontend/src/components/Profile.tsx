@@ -4,6 +4,7 @@ import { formatCurrency } from "../lib/format";
 import type { Dependent, TaxProfile, W2Income } from "../types";
 
 interface ProfileProps {
+  onDirty: (dirty: boolean) => void;
   profile: TaxProfile;
   busy: boolean;
   onSave: (profile: TaxProfile) => Promise<void>;
@@ -58,13 +59,15 @@ function numeric(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function Profile({ profile, busy, onSave }: ProfileProps) {
+export function Profile({ profile, busy, onSave, onDirty }: ProfileProps) {
   const [draft, setDraft] = useState<TaxProfile>(() => cloneProfile(profile));
   const [openSections, setOpenSections] = useState({ household: true, income: true, deductions: false, payments: false });
 
   useEffect(() => setDraft(cloneProfile(profile)), [profile]);
 
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(profile), [draft, profile]);
+  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
+  const invalidDividends = draft.income.dividends.some(d => d.qualified_dividends > d.ordinary_dividends);
   const wageTotal = draft.income.w2s.reduce((total, w2) => total + w2.wages, 0);
 
   const updateW2 = <K extends keyof W2Income>(index: number, key: K, value: W2Income[K]) => {
@@ -85,6 +88,7 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || invalidDividends) return;
     await onSave(draft);
   };
 
@@ -97,12 +101,12 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
       <header className="page-header">
         <div>
           <p className="eyebrow">Tax profile</p>
-          <h1>Build the source of truth.</h1>
+          <h1>Your tax profile</h1>
           <p>Enter only what’s needed for an estimate. Names are optional and TaxSight never asks for a full SSN.</p>
         </div>
         <div className="profile-save-actions">
           {dirty && <span className="unsaved-label">Unsaved changes</span>}
-          <button className="button button--primary" type="submit" disabled={!dirty || busy}>
+          <button className="button button--primary" type="submit" disabled={!dirty || busy || invalidDividends}>
             {busy ? "Saving…" : "Save profile"}
           </button>
         </div>
@@ -111,7 +115,9 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
       <div className="profile-summary-bar">
         <div><span>Tax year</span><strong>{draft.tax_year}</strong></div>
         <div><span>W-2 wages</span><strong>{formatCurrency(wageTotal)}</strong></div>
-        <div><span>Income sources</span><strong>{draft.income.w2s.length + draft.income.interest.length + draft.income.dividends.length}</strong></div>
+        <div><span>Income sources</span><strong>{draft.income.w2s.length + draft.income.interest.length + draft.income.dividends.length
+            + draft.income.self_employment.length + draft.income.capital_gains.length + draft.income.retirement.length
+            + draft.income.rental.length + Number(draft.income.other_income !== 0)}</strong></div>
         <div><span>Dependents</span><strong>{draft.personal_info.dependents.length}</strong></div>
       </div>
 
@@ -137,7 +143,7 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
                 />
               </label>
               <label>
-                <span>Age</span>
+                <span>Age at year end</span>
                 <input
                   type="number"
                   min="0"
@@ -217,7 +223,7 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
                     <div className="form-grid form-grid--four">
                       <label><span>Name <em>optional</em></span><input value={dependent.name} onChange={(event) => updateDependent(index, "name", event.target.value)} /></label>
                       <label><span>Relationship</span><input value={dependent.relationship} placeholder="Child, parent…" onChange={(event) => updateDependent(index, "relationship", event.target.value)} /></label>
-                      <label><span>Age</span><input type="number" min="0" max="120" value={dependent.age || ""} onChange={(event) => updateDependent(index, "age", numeric(event.target.value))} /></label>
+                      <label><span>Age at year end</span><input type="number" min="0" max="120" value={dependent.age || ""} onChange={(event) => updateDependent(index, "age", numeric(event.target.value))} /></label>
                       <label><span>Months lived with you</span><input type="number" min="0" max="12" value={dependent.months_lived_with_you} onChange={(event) => updateDependent(index, "months_lived_with_you", numeric(event.target.value))} /></label>
                     </div>
                   </div>
@@ -281,71 +287,64 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
               </div>
             )}
 
-            <div className="subsection-heading subsection-heading--divider"><div><h3>Other common income</h3><p>Enter totals or add payer details when useful.</p></div></div>
+            <div className="subsection-heading subsection-heading--divider">
+              <h3>Interest · 1099-INT</h3>
+              <button className="button button--small button--secondary" type="button" onClick={() => setDraft(current => ({
+                ...current, income: {...current.income, interest: [...current.income.interest, {payer_name:"",amount:0,is_tax_exempt:false}]}
+              }))}>+ Add interest</button>
+            </div>
+            {draft.income.interest.map((item, i) => {
+              const change = (fields: Partial<typeof item> | null) => setDraft(current => ({
+                ...current, income: {...current.income, interest: fields === null ? current.income.interest.filter((_, j) => j !== i)
+                  : current.income.interest.map((row, j) => j === i ? {...row, ...fields} : row)}
+              }));
+              return <div className="repeat-card form-grid form-grid--four" key={i}>
+                <label><span>Interest payer {i+1}</span><input value={item.payer_name} onChange={e => change({payer_name:e.target.value})} /></label>
+                <label><span>Interest amount</span><input type="number" min="0" step="0.01" value={item.amount || ""} onChange={e => change({amount:numeric(e.target.value)})} /></label>
+                <label><span>Type</span><select value={item.is_tax_exempt ? "exempt" : "taxable"} onChange={e => change({is_tax_exempt:e.target.value === "exempt"})}>
+                  <option value="taxable">Taxable</option><option value="exempt">Tax-exempt</option></select></label>
+                <button className="text-button text-button--danger" type="button" onClick={() => change(null)}>Remove interest</button>
+              </div>;
+            })}
+            <div className="subsection-heading subsection-heading--divider">
+              <h3>Dividends · 1099-DIV</h3>
+              <button className="button button--small button--secondary" type="button" onClick={() => setDraft(current => ({
+                ...current, income: {...current.income, dividends: [...current.income.dividends, {payer_name:"",ordinary_dividends:0,qualified_dividends:0}]}
+              }))}>+ Add dividends</button>
+            </div>
+            {draft.income.dividends.map((item, i) => {
+              const change = (fields: Partial<typeof item> | null) => setDraft(current => ({
+                ...current, income: {...current.income, dividends: fields === null ? current.income.dividends.filter((_, j) => j !== i)
+                  : current.income.dividends.map((row, j) => j === i ? {...row, ...fields} : row)}
+              }));
+              return <div className="repeat-card form-grid form-grid--four" key={i}>
+                <label><span>Dividend payer {i+1}</span><input value={item.payer_name} onChange={e => change({payer_name:e.target.value})} /></label>
+                <label><span>Ordinary · Box 1a</span><input type="number" min="0" step="0.01" value={item.ordinary_dividends || ""} onChange={e => change({ordinary_dividends:numeric(e.target.value)})} /></label>
+                <label><span>Qualified · Box 1b</span><input type="number" min="0" step="0.01" value={item.qualified_dividends || ""} onChange={e => change({qualified_dividends:numeric(e.target.value)})} /></label>
+                <button className="text-button text-button--danger" type="button" onClick={() => change(null)}>Remove dividends</button>
+              </div>;
+            })}
+            {invalidDividends && <p role="alert">Qualified dividends cannot exceed ordinary dividends for the same payer.</p>}
+            <div className="subsection-heading subsection-heading--divider">
+              <div><h3>Self-employment</h3><p>Enter gross receipts and eligible business expenses separately.</p></div>
+              <button className="button button--small button--secondary" type="button" onClick={() => setDraft(current => ({
+                ...current, income: {...current.income, self_employment: [...current.income.self_employment, {business_name:"",gross_income:0,expenses:0}]}
+              }))}>+ Add business</button>
+            </div>
+            {draft.income.self_employment.map((item, i) => {
+              const change = (fields: Partial<typeof item> | null) => setDraft(current => ({
+                ...current, income: {...current.income, self_employment: fields === null ? current.income.self_employment.filter((_, j) => j !== i)
+                  : current.income.self_employment.map((row, j) => j === i ? {...row, ...fields} : row)}
+              }));
+              return <div className="repeat-card form-grid form-grid--four" key={i}>
+                <label><span>Business {i+1}</span><input value={item.business_name} onChange={e => change({business_name:e.target.value})} /></label>
+                <label><span>Gross receipts</span><input type="number" min="0" step="0.01" value={item.gross_income || ""} onChange={e => change({gross_income:numeric(e.target.value)})} /></label>
+                <label><span>Expenses</span><input type="number" min="0" step="0.01" value={item.expenses || ""} onChange={e => change({expenses:numeric(e.target.value)})} /></label>
+                <button className="text-button text-button--danger" type="button" onClick={() => change(null)}>Remove business</button>
+              </div>;
+            })}
+            <div className="subsection-heading subsection-heading--divider"><h3>Other income</h3></div>
             <div className="form-grid form-grid--three">
-              <label>
-                <span>Taxable interest</span>
-                <span className="money-input"><b>$</b><input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={draft.income.interest[0]?.amount || ""}
-                  onChange={(event) => setDraft((current) => ({
-                    ...current,
-                    income: {
-                      ...current.income,
-                      interest: [{
-                        payer_name: current.income.interest[0]?.payer_name ?? "Interest income",
-                        amount: numeric(event.target.value),
-                        is_tax_exempt: current.income.interest[0]?.is_tax_exempt ?? false,
-                      }],
-                    },
-                  }))}
-                /></span>
-                <small>1099-INT Box 1 total</small>
-              </label>
-              <label>
-                <span>Ordinary dividends</span>
-                <span className="money-input"><b>$</b><input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={draft.income.dividends[0]?.ordinary_dividends || ""}
-                  onChange={(event) => setDraft((current) => ({
-                    ...current,
-                    income: {
-                      ...current.income,
-                      dividends: [{
-                        payer_name: current.income.dividends[0]?.payer_name ?? "Dividend income",
-                        ordinary_dividends: numeric(event.target.value),
-                        qualified_dividends: current.income.dividends[0]?.qualified_dividends ?? 0,
-                      }],
-                    },
-                  }))}
-                /></span>
-                <small>1099-DIV Box 1a total</small>
-              </label>
-              <label>
-                <span>Qualified dividends</span>
-                <span className="money-input"><b>$</b><input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={draft.income.dividends[0]?.qualified_dividends || ""}
-                  onChange={(event) => setDraft((current) => ({
-                    ...current,
-                    income: {
-                      ...current.income,
-                      dividends: [{
-                        payer_name: current.income.dividends[0]?.payer_name ?? "Dividend income",
-                        ordinary_dividends: current.income.dividends[0]?.ordinary_dividends ?? 0,
-                        qualified_dividends: numeric(event.target.value),
-                      }],
-                    },
-                  }))}
-                /></span>
-                <small>1099-DIV Box 1b total</small>
-              </label>
               <label>
                 <span>Other income</span>
                 <span className="money-input"><b>$</b><input type="number" step="0.01" value={draft.income.other_income || ""} onChange={(event) => setDraft((current) => ({ ...current, income: { ...current.income, other_income: numeric(event.target.value) } }))} /></span>
@@ -369,9 +368,14 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
         {openSections.deductions && (
           <div className="profile-section__body">
             <div className="form-grid form-grid--three">
-              <label><span>IRA contributions</span><span className="money-input"><b>$</b><input type="number" min="0" step="0.01" value={draft.adjustments.ira_contributions || ""} onChange={(event) => setDraft((current) => ({ ...current, adjustments: { ...current.adjustments, ira_contributions: numeric(event.target.value) } }))} /></span></label>
-              <label><span>HSA contributions</span><span className="money-input"><b>$</b><input type="number" min="0" step="0.01" value={draft.adjustments.hsa_contributions || ""} onChange={(event) => setDraft((current) => ({ ...current, adjustments: { ...current.adjustments, hsa_contributions: numeric(event.target.value) } }))} /></span></label>
+              <label><span>Traditional IRA contributions</span><span className="money-input"><b>$</b><input type="number" min="0" step="0.01" value={draft.adjustments.ira_contributions || ""} onChange={(event) => setDraft((current) => ({ ...current, adjustments: { ...current.adjustments, ira_contributions: numeric(event.target.value) } }))} /></span></label>
+              <label><span>Personal HSA contributions (exclude pre-tax payroll)</span><span className="money-input"><b>$</b><input type="number" min="0" step="0.01" value={draft.adjustments.hsa_contributions || ""} onChange={(event) => setDraft((current) => ({ ...current, adjustments: { ...current.adjustments, hsa_contributions: numeric(event.target.value) } }))} /></span></label>
               <label><span>Student loan interest</span><span className="money-input"><b>$</b><input type="number" min="0" step="0.01" value={draft.adjustments.student_loan_interest || ""} onChange={(event) => setDraft((current) => ({ ...current, adjustments: { ...current.adjustments, student_loan_interest: numeric(event.target.value) } }))} /></span></label>
+              {(["educator_expenses", "self_employment_health_insurance"] as const).map(key =>
+                <label key={key}><span>{key === "educator_expenses" ? "Educator expenses" : "Self-employed health insurance"}</span>
+                  <input type="number" min="0" step="0.01" value={draft.adjustments[key] || ""}
+                    onChange={e => setDraft({...draft, adjustments:{...draft.adjustments,[key]:numeric(e.target.value)}})} />
+                </label>)}
               <label className="form-grid__wide">
                 <span>Deduction method</span>
                 <select
@@ -388,7 +392,7 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
                 <small>Itemized deductions currently produce a limited-estimate warning.</small>
               </label>
             </div>
-            {(draft.use_itemized || Object.values(draft.itemized_deductions).some((value) => value > 0)) && (
+            {(draft.use_itemized !== false || Object.values(draft.itemized_deductions).some((value) => value > 0)) && (
               <div className="itemized-fields">
                 <div className="subsection-heading subsection-heading--divider"><div><h3>Itemized amounts</h3><p>Use your verified annual totals.</p></div></div>
                 <div className="form-grid form-grid--three">
@@ -426,10 +430,15 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
         </button>
         {openSections.payments && (
           <div className="profile-section__body">
+            {(draft.income.w2s.length > 0 || profile.income.w2s.length > 0) &&
+              <p>Automatic W-2 totals · Federal {formatCurrency(draft.income.w2s.reduce((n,w) => n+w.federal_withholding,0),2)}
+                {" · "}State {formatCurrency(draft.income.w2s.reduce((n,w) => n+w.state_withholding,0),2)}. Edit the W-2 above to change withholding.</p>}
             <div className="form-grid form-grid--four">
               {[
-                ["federal_withholding", "Federal withholding · W-2"],
-                ["state_withholding", "State withholding · W-2"],
+                ...(draft.income.w2s.length || profile.income.w2s.length ? [] : [
+                  ["federal_withholding", "Federal withholding · W-2"],
+                  ["state_withholding", "State withholding · W-2"],
+                ]),
                 ["other_federal_withholding", "Other federal withholding · 1099"],
                 ["other_state_withholding", "Other state withholding · 1099"],
                 ["estimated_federal_payments", "Estimated federal payments"],
@@ -458,7 +467,7 @@ export function Profile({ profile, busy, onSave }: ProfileProps) {
       {dirty && (
         <div className="sticky-save-bar">
           <span>You have unsaved profile changes.</span>
-          <button className="button button--primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save profile"}</button>
+          <button className="button button--primary" type="submit" disabled={busy || invalidDividends}>{busy ? "Saving…" : "Save profile"}</button>
         </div>
       )}
     </form>

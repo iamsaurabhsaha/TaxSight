@@ -1,5 +1,6 @@
 import type {
   CalculationMode,
+  SavingsDecision,
   EstimateResult,
   PrivacyInfo,
   ReturnDetail,
@@ -79,9 +80,19 @@ export const api = {
 
   getSession: (sessionId: string) => request<ReturnDetail>(`/api/sessions/${sessionId}`),
 
-  saveProfile: (sessionId: string, profile: TaxProfile) =>
+  answerSavings: (sessionId: string, revision: string, key: string, answer: SavingsDecision, amount?: number) =>
+    request<ReturnDetail>(`/api/sessions/${sessionId}/savings/${key}`, {
+      method: "PATCH",
+      body: JSON.stringify({ answer, amount, revision }),
+    }),
+
+  reportUrl: (sessionId: string, estimateId: string) =>
+    `${API_BASE}/api/sessions/${sessionId}/estimate/${estimateId}/report.pdf`,
+
+  saveProfile: (sessionId: string, profile: TaxProfile, revision: string) =>
     request<{ profile: TaxProfile; scope: ScopeInfo }>(`/api/sessions/${sessionId}/profile`, {
       method: "PUT",
+      headers: { "If-Match": revision },
       body: JSON.stringify(profile),
     }),
 

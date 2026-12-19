@@ -199,7 +199,7 @@ def test_what_if_is_typed_does_not_persist_or_mutate_original(monkeypatch):
     engine = _engine()
     profile = _profile()
     save_calls = []
-    monkeypatch.setattr(engine, "_save_result", lambda *_args: save_calls.append(True))
+    monkeypatch.setattr(engine, "save_result", lambda *_args: save_calls.append(True))
 
     result = engine.what_if(profile, {"additional_income": 1_000})
 

@@ -1,6 +1,7 @@
 """Pydantic models representing a complete taxpayer profile."""
 
-from typing import Annotated
+import hashlib
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -204,6 +205,7 @@ class Payments(ProfileModel):
 class InterviewState(ProfileModel):
     """Persisted interview-only routing state stored in the profile JSON."""
 
+    savings_answers: dict[str, Literal["no", "follow_up", "checked"]] = Field(default_factory=dict)
     selected_income_types: list[str] = Field(default_factory=list)
 
 
@@ -216,6 +218,20 @@ class TaxProfile(ProfileModel):
     payments: Payments = Field(default_factory=Payments)
     interview_state: InterviewState = Field(default_factory=InterviewState)
     tax_year: int = Field(default=2025, ge=2000, le=2100)
+
+    def reconcile_w2(self, *, clear: bool = False) -> None:
+        """Use form totals when available, keeping legacy aggregate-only profiles readable."""
+        if self.income.w2s or clear:
+            self.payments.federal_withholding = round(self.income.total_federal_withholding(), 2)
+            self.payments.state_withholding = round(self.income.total_state_withholding(), 2)
+
+    def federal_capital_income(self) -> float:
+        """Schedule D line 21. Carryovers are outside the current model."""
+        limit = 1500 if self.personal_info.filing_status == "married_filing_separately" else 3000
+        return max(-limit, self.income.total_capital_gains())
+
+    def revision(self) -> str:
+        return hashlib.sha256(self.to_json().encode()).hexdigest()
 
     def to_json(self) -> str:
         return self.model_dump_json(indent=2)

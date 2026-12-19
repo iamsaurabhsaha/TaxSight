@@ -25,10 +25,11 @@ class TaxReportPDF(FPDF):
     """Custom PDF class for tax reports."""
 
     def header(self):
+        self.set_text_color(18, 58, 48)
         self.set_font("Helvetica", "B", 16)
         self.cell(0, 10, REPORT_TITLE, new_x="LMARGIN", new_y="NEXT", align="C")
         self.set_font("Helvetica", "", 8)
-        self.set_text_color(150, 150, 150)
+        self.set_text_color(86, 103, 97)
         self.cell(0, 5, WATERMARK_TEXT, new_x="LMARGIN", new_y="NEXT", align="C")
         self.set_text_color(0, 0, 0)
         self.ln(5)
@@ -36,7 +37,7 @@ class TaxReportPDF(FPDF):
     def footer(self):
         self.set_y(-25)
         self.set_font("Helvetica", "I", 7)
-        self.set_text_color(150, 150, 150)
+        self.set_text_color(86, 103, 97)
         self.cell(0, 4, "ESTIMATE ONLY - NOT FOR FILING", align="C", new_x="LMARGIN", new_y="NEXT")
         self.cell(
             0,
@@ -50,8 +51,10 @@ class TaxReportPDF(FPDF):
 
     def add_section(self, title: str, rows: list[tuple[str, str]]):
         """Add a section with a title and key-value rows."""
+        if self.will_page_break(14 + len(rows) * 6):
+            self.add_page()
         self.set_font("Helvetica", "B", 12)
-        self.set_fill_color(240, 240, 240)
+        self.set_fill_color(229, 238, 233)
         self.cell(0, 8, f"  {title}", fill=True, new_x="LMARGIN", new_y="NEXT")
         self.ln(2)
 
@@ -62,7 +65,7 @@ class TaxReportPDF(FPDF):
                 continue
             self.cell(110, 6, f"  {_pdf_safe(label)}", new_x="RIGHT")
             # Bold for totals
-            if "TOTAL" in label.upper() or "refund" in label.lower():
+            if any(word in label.lower() for word in ("total", "refund", "owed", "balance")):
                 self.set_font("Helvetica", "B", 10)
             self.cell(0, 6, _pdf_safe(value), new_x="LMARGIN", new_y="NEXT")
             self.set_font("Helvetica", "", 10)
@@ -71,7 +74,9 @@ class TaxReportPDF(FPDF):
 
     def add_disclaimer(self):
         """Add the disclaimer section."""
-        self.ln(5)
+        if self.will_page_break(24):
+            self.add_page()
+        self.ln(4)
         self.set_font("Helvetica", "B", 9)
         self.set_text_color(180, 0, 0)
         self.cell(0, 5, "DISCLAIMER", new_x="LMARGIN", new_y="NEXT")
@@ -88,32 +93,44 @@ class TaxReportPDF(FPDF):
         if not applicable and not possible:
             return
 
+        if self.will_page_break(30):
+            self.add_page()
         self.set_font("Helvetica", "B", 12)
-        self.set_fill_color(240, 240, 240)
+        self.set_fill_color(229, 238, 233)
         self.cell(0, 8, "  Deduction & Credit Opportunities", fill=True, new_x="LMARGIN", new_y="NEXT")
         self.ln(2)
 
         if applicable:
             self.set_font("Helvetica", "B", 10)
-            self.cell(0, 6, "  Applicable:", new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 6, "  Already included in this estimate", new_x="LMARGIN", new_y="NEXT")
             self.set_font("Helvetica", "", 9)
             for s in applicable:
                 value = f" (est. {s['estimated_value']:,.0f})" if s.get("estimated_value") else ""
                 self.multi_cell(0, 5, _pdf_safe(f"    - {s['name']}{value}: {s['explanation']}"))
                 self.ln(1)
 
-        if possible:
+        for follow_up, heading in ((True, "Saved for follow-up"), (False, "Other questions to review")):
+            items = [item for item in possible if bool(item.get("follow_up")) == follow_up]
+            if not items:
+                continue
+            if self.will_page_break(22):
+                self.add_page()
             self.set_font("Helvetica", "B", 10)
-            self.cell(0, 6, "  Worth Investigating:", new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 6, f"  {heading}", new_x="LMARGIN", new_y="NEXT")
             self.set_font("Helvetica", "", 9)
-            for s in possible:
-                self.multi_cell(0, 5, _pdf_safe(f"    - {s['name']}: {s['explanation']}"))
+            for item in items:
+                question = item.get("prompt", item.get("explanation", ""))
+                source = item.get("source", "")
+                link = source if source.startswith("https://www.irs.gov/") else ""
+                self.multi_cell(0, 5, _pdf_safe(f"  [ ]  {item['name']} - {question}"), link=link)
                 self.ln(1)
 
     def add_warnings(self, warnings: list[str]):
         """Render unresolved assumptions and safety warnings prominently."""
         if not warnings:
             return
+        if self.will_page_break(30):
+            self.add_page()
         self.set_font("Helvetica", "B", 12)
         self.set_fill_color(255, 244, 214)
         self.cell(0, 8, "  Warnings and unresolved items", fill=True, new_x="LMARGIN", new_y="NEXT")
@@ -124,9 +141,11 @@ class TaxReportPDF(FPDF):
             self.ln(1)
 
     def add_explanation(self, text: str):
-        """Add LLM-generated plain-English explanation."""
+        """Add a deterministic explanation."""
+        if self.will_page_break(30):
+            self.add_page()
         self.set_font("Helvetica", "B", 12)
-        self.set_fill_color(240, 240, 240)
+        self.set_fill_color(229, 238, 233)
         self.cell(0, 8, "  Summary", fill=True, new_x="LMARGIN", new_y="NEXT")
         self.ln(2)
         self.set_font("Helvetica", "", 10)
@@ -163,7 +182,7 @@ def generate_report(
     Args:
         result: Tax calculation result dict
         output_path: Where to save the PDF
-        explanation: Optional LLM-generated explanation text
+        explanation: Optional explanation text
 
     Returns:
         Path to the generated PDF
@@ -171,6 +190,12 @@ def generate_report(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    output_path.write_bytes(render_report(result, explanation))
+    return output_path
+
+
+def render_report(result: dict, explanation: str = "") -> bytes:
+    """Build the report in memory for private browser downloads."""
     pdf = TaxReportPDF()
     pdf.alias_nb_pages()
     pdf.set_auto_page_break(auto=True, margin=30)
@@ -199,6 +224,4 @@ def generate_report(
     # Disclaimer
     pdf.add_disclaimer()
 
-    # Save
-    pdf.output(str(output_path))
-    return output_path
+    return bytes(pdf.output())

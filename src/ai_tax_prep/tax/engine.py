@@ -14,7 +14,7 @@ from ai_tax_prep import __version__
 from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.tax_profile import TaxProfile
 from ai_tax_prep.db.database import get_session_factory, init_db
-from ai_tax_prep.db.models import CalculationResult
+from ai_tax_prep.db.models import CalculationResult, Document
 from ai_tax_prep.llm.client import LLMClient
 from ai_tax_prep.tax.capabilities import assess_tax_profile
 from ai_tax_prep.tax.custom_calcs import (
@@ -25,6 +25,14 @@ from ai_tax_prep.tax.custom_calcs import (
 )
 from ai_tax_prep.tax.deductions import find_deductions_and_credits
 from ai_tax_prep.tax.policyengine_adapter import calculate_local, calculate_via_api
+from ai_tax_prep.tax.savings import apply_savings_amount
+
+
+def financial_hash(profile: TaxProfile) -> str:
+    # Checklist decisions change the review queue, never the financial inputs.
+    snapshot = profile.model_copy(deep=True)
+    snapshot.interview_state.savings_answers.clear()
+    return hashlib.sha256(snapshot.to_json().encode("utf-8")).hexdigest()
 
 
 class TaxCalculationUnavailableError(RuntimeError):
@@ -36,6 +44,8 @@ class WhatIfChanges(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    savings_id: str | None = None
+    savings_amount: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     ira_contribution: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     hsa_contribution: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     filing_status: (
@@ -64,6 +74,8 @@ class WhatIfChanges(BaseModel):
 class TaxEngine:
     """Orchestrates tax calculations using PolicyEngine + custom logic."""
 
+    _db_factory = None
+
     def __init__(self, session_id: str, llm: LLMClient | None = None):
         self.session_id = session_id
         self.settings = get_settings()
@@ -77,6 +89,20 @@ class TaxEngine:
     def calculate(self, profile: TaxProfile, *, persist: bool = True) -> dict:
         """Run a calculation, preserving scope and engine-failure provenance."""
         mode = self.settings.pe_mode
+        if self.session_id and self._db_factory is not None:
+            with self._get_db() as db:
+                if (
+                    db.query(Document.id)
+                    .filter(
+                        Document.session_id == self.session_id,
+                        Document.applied_at.is_(None),
+                        Document.review_status != "rejected",
+                    )
+                    .first()
+                ):
+                    raise TaxCalculationUnavailableError(
+                        "Review and apply or reject every document before calculating."
+                    )
         scope = assess_tax_profile(profile, engine_mode=mode)
         if scope["blockers"]:
             raise TaxCalculationUnavailableError(" ".join(scope["blockers"]))
@@ -108,6 +134,23 @@ class TaxEngine:
         primary_error = None
         warnings = list(scope["warnings"])
         if primary_result.get("success"):
+            required = (
+                "agi",
+                "taxable_income",
+                "standard_deduction",
+                "itemized_deduction",
+                "eitc",
+                "child_tax_credit",
+                "federal_income_tax",
+                "income_tax_before_credits",
+                "self_employment_tax",
+                "state_income_tax",
+            )
+            if type(primary_result.get("itemizes")) is not bool or any(
+                type(primary_result.get(k)) not in (int, float) or not math.isfinite(primary_result[k])
+                for k in required
+            ):
+                raise TaxCalculationUnavailableError("Calculation returned incomplete or invalid amounts.")
             pe_result = primary_result
             calculation_status = "estimate_only" if warnings else "supported"
         else:
@@ -133,7 +176,6 @@ class TaxEngine:
         rates = calculate_effective_rates(profile, pe_result, custom_result)
         suggestions = find_deductions_and_credits(profile, pe_result)
 
-        input_snapshot = profile.to_json()
         result = {
             "success": True,
             "calculation_status": calculation_status,
@@ -157,7 +199,8 @@ class TaxEngine:
             "schedule_c": schedule_c,
             "eitc": pe_result["eitc"],
             "child_tax_credit": pe_result["child_tax_credit"],
-            "state_income_tax": pe_result["state_income_tax"],
+            "state_income_tax": custom_result["total_state_tax"],
+            "self_employment_tax": pe_result["self_employment_tax"],
             **custom_result,
             **rates,
             "deduction_credit_suggestions": suggestions,
@@ -167,7 +210,7 @@ class TaxEngine:
             "app_version": __version__,
             "policy_version": _policy_version(pe_result.get("engine", "unknown")),
             "schema_version": "1",
-            "input_hash": hashlib.sha256(input_snapshot.encode("utf-8")).hexdigest(),
+            "input_hash": financial_hash(profile),
             "warnings": warnings,
         }
 
@@ -175,7 +218,7 @@ class TaxEngine:
             result["deduction_recommendation"] = "itemized" if result["itemizes"] else "standard"
 
         if persist:
-            self._save_result(profile, result)
+            self.save_result(profile, result)
 
         return result
 
@@ -196,8 +239,15 @@ class TaxEngine:
         fields_set = validated.model_fields_set
 
         # Scenario exploration must not create calculation-history records.
-        baseline = self.calculate(profile, persist=False)
         modified = copy.deepcopy(profile)
+        if fields_set & {"savings_id", "savings_amount"}:
+            if (
+                fields_set != {"savings_id", "savings_amount"}
+                or not validated.savings_id
+                or validated.savings_amount is None
+            ):
+                raise ValueError("Preview one savings question and amount at a time.")
+            apply_savings_amount(modified, validated.savings_id, validated.savings_amount)
 
         if validated.ira_contribution is not None:
             modified.adjustments.ira_contributions = validated.ira_contribution
@@ -214,11 +264,14 @@ class TaxEngine:
         if validated.retirement_contribution is not None:
             modified.adjustments.ira_contributions += validated.retirement_contribution
 
+        baseline = self.calculate(profile, persist=False)
         scenario = self.calculate(modified, persist=False)
+        if baseline["engine_used"] != scenario["engine_used"]:
+            raise TaxCalculationUnavailableError("The engine changed during comparison. Retry with the same engine.")
 
         # Compare
         difference = {
-            "federal_tax_change": scenario["federal_income_tax"] - baseline["federal_income_tax"],
+            "federal_tax_change": scenario["total_federal_tax"] - baseline["total_federal_tax"],
             "state_tax_change": scenario["state_income_tax"] - baseline["state_income_tax"],
             "total_tax_change": (
                 (scenario["total_federal_tax"] + scenario["state_income_tax"])
@@ -231,7 +284,7 @@ class TaxEngine:
         return {
             "baseline": baseline,
             "scenario": scenario,
-            "difference": difference,
+            "difference": {key: round(value, 2) for key, value in difference.items()},
             "changes_applied": validated.model_dump(exclude_unset=True),
         }
 
@@ -244,6 +297,14 @@ class TaxEngine:
             balance_sentence = f"The estimated combined refund is ${total_balance:,.2f}."
         else:
             balance_sentence = f"The estimated combined amount owed is ${abs(total_balance):,.2f}."
+
+        if "federal_refund_or_owed" in result and "state_refund_or_owed" in result:
+            balances = []
+            for jurisdiction in ("federal", "state"):
+                amount = result[f"{jurisdiction}_refund_or_owed"]
+                label = "refund" if amount > 0 else "amount owed" if amount < 0 else "balance"
+                balances.append(f"Estimated {jurisdiction} {label} is ${abs(amount):,.2f}.")
+            balance_sentence = " ".join(balances)
 
         status = result.get("calculation_status", "estimate_only")
         status_sentence = (
@@ -281,7 +342,7 @@ class TaxEngine:
             + profile.income.total_self_employment()
             + profile.income.total_interest()
             + profile.income.total_dividends()
-            + profile.income.total_capital_gains()
+            + profile.federal_capital_income()
             + profile.income.total_rental()
             + profile.income.total_retirement()
             + profile.income.other_income
@@ -571,8 +632,9 @@ class TaxEngine:
             f"The limited fallback does not support {state or 'an unknown state'} state tax."
         )
 
-    def _save_result(self, profile: TaxProfile, result: dict):
-        """Save calculation result to database."""
+    def save_result(self, profile: TaxProfile, result: dict):
+        """Persist a result after adding web disclosures, in a single insert."""
+
         db = self._get_db()
         try:
             # Serialize only JSON-safe parts

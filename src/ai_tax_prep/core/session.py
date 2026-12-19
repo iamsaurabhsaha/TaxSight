@@ -1,5 +1,7 @@
 """Session lifecycle management — create, resume, list."""
 
+from sqlalchemy import text
+
 from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.tax_profile import TaxProfile
 from ai_tax_prep.db.database import get_session_factory, init_db
@@ -83,12 +85,18 @@ class SessionManager:
         finally:
             db.close()
 
-    def save_tax_profile(self, session_id: str, profile: TaxProfile) -> None:
+    def save_tax_profile(self, session_id: str, profile: TaxProfile, *, expected: str | None = None) -> None:
         db = self._get_db()
         try:
+            # Serialize revision check and write across multiple browser windows.
+            db.execute(text("BEGIN IMMEDIATE"))
             repo = TaxProfileRepository(db)
             db_profile = repo.get_by_session(session_id)
             if db_profile:
+                original = TaxProfile.from_json(db_profile.profile_data or "{}")
+                if expected is not None and original.revision() != expected:
+                    raise ValueError("This return changed in another window. Reload before saving.")
+                profile.reconcile_w2(clear=bool(original.income.w2s))
                 db_profile.profile_data = profile.to_json()
                 db_profile.filing_status = profile.personal_info.filing_status
                 db_profile.state_of_residence = profile.personal_info.state_of_residence

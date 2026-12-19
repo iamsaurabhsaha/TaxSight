@@ -127,6 +127,8 @@ export function PrivacySettings({ detail, privacy, mode, busy, onModeChange, onD
             <div><dt>Profile</dt><dd>1 local profile</dd></div>
             <div><dt>Documents</dt><dd>{detail.documents.length} review record{detail.documents.length === 1 ? "" : "s"}</dd></div>
             <div><dt>Last estimate</dt><dd>{formatDate(detail.latest_estimate?.created_at)}</dd></div>
+            <div><dt>Document extraction</dt><dd>{privacy.llm_provider} · {privacy.llm_is_local ? "Local" : "External"}</dd></div>
+            <div><dt>Raw OCR text</dt><dd>{privacy.raw_document_retention ? "Retained locally" : "Discarded"}</dd></div>
             <div><dt>Telemetry</dt><dd>Off · no collection</dd></div>
           </dl>
           <button className="button button--secondary button--wide" type="button" onClick={exportData}>Export my return data</button>

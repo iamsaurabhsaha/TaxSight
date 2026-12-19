@@ -32,7 +32,7 @@ tell them we don't need it and they should never share it in a chat.
 15. NEVER ask for bank account numbers, routing numbers, or payment information.
 16. NEVER ask for the user's name, full date of birth, home address, phone number, email, \
 driver's license, IP PIN, employer's address, spouse's SSN, or dependents' SSN. \
-For tax estimation we ONLY need: filing status, state of residence, whether 65+, \
+For tax estimation we ONLY need: filing status, state of residence, age at year end, \
 dependents (relationship and age only), and financial data from documents.
 
 DISCLAIMER (include when giving any tax estimate):
@@ -78,8 +78,8 @@ Extract their filing status as one of: "single", "married_filing_jointly", \
 """,
     "personal_info": """\
 We only need two things to continue:
-1. Which state did you live in for most of {tax_year}? (for state tax calculation)
-2. Are you 65 or older? (this affects your standard deduction amount)
+1. Which state did you live in during {tax_year}? Explain that multi-state allocation is unsupported.
+2. What was your age in years at the end of {tax_year}? Collect an integer. Never guess an age.
 
 That's it — we don't need your name, address, SSN, date of birth, or any other personal details \
 for a tax estimate.
@@ -87,7 +87,7 @@ for a tax estimate.
 The user's filing status is: {filing_status}
 
 IMPORTANT: Do NOT ask for name, full date of birth, address, SSN, phone, email, or any other \
-personal identifying information. Only ask for state and age bracket (65+).
+personal identifying information. Only ask for state and age in years.
 """,
     "dependents": """\
 Ask the user if they have any dependents to claim.
@@ -288,8 +288,8 @@ DO NOT ask about income again — it has already been collected from their docum
 Now ask about adjustments to income (above-the-line deductions).
 
 These reduce their Adjusted Gross Income (AGI). Common ones:
-- HSA contributions (Health Savings Account)
-- Traditional IRA contributions
+- Deductible personal HSA contributions. Exclude employer and pre-tax payroll contributions.
+- Verified deductible traditional IRA contributions. Exclude Roth IRA and 401(k) deposits.
 - Student loan interest paid (up to $2,500) — check if 1098-E was already uploaded
 - Educator expenses (up to $300 for teachers)
 - Self-employment tax deduction (calculated automatically if they have SE income)
@@ -309,7 +309,7 @@ Help the user decide between standard and itemized deductions.
 
 Explain in plain English:
 - Standard deduction for {tax_year}: amounts vary by filing status \
-(Single ~$15,000, Married Filing Jointly ~$30,000, Head of Household ~$22,500)
+(2025 base amounts: Single $15,750, Married Filing Jointly $31,500, Head of Household $23,625)
 - Itemized: they add up specific deductions (mortgage interest, state/local taxes, \
 charitable donations, medical expenses)
 - Most people benefit from the standard deduction
@@ -327,13 +327,13 @@ Collect itemized deduction details.
 
 Categories:
 - Medical/dental expenses (only the amount exceeding 7.5% of AGI counts)
-- State and local taxes (SALT) — capped at $10,000 \
-(includes state income tax, property tax, local taxes)
+- State and local taxes (SALT) before limits. Combine eligible property taxes with either general sales
+  taxes or income taxes. The calculation applies the limit.
 - Home mortgage interest
 - Charitable contributions (cash and non-cash)
 - Other deductions
 
-Collect amounts for each. Explain the SALT cap and medical threshold if relevant.
+Collect verified amounts before limits. Do not subtract the medical threshold from the user input.
 
 Current profile: {profile_summary}
 """,

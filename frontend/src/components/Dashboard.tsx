@@ -1,3 +1,4 @@
+import { Balances } from "./Balances";
 import { formatCurrency, formatDate, humanize } from "../lib/format";
 import type { ReturnDetail, ViewName } from "../types";
 
@@ -9,6 +10,7 @@ interface DashboardProps {
 }
 
 const VIEW_BY_CHECKLIST: Record<string, ViewName> = {
+  savings: "savings",
   privacy: "settings",
   profile: "profile",
   documents: "documents",
@@ -23,6 +25,9 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
   const reviewedDocuments = detail.documents.filter((document) => !document.needs_review).length;
   const usesLimitedFallback = result?.calculation_status === "limited_estimate" || result?.engine_used === "fallback";
   const estimateScopeLabel = usesLimitedFallback ? "Limited fallback estimate" : detail.scope.label;
+  const unanswered = detail.savings.filter(q => !q.answer).length;
+  const followUp = detail.savings.filter(q => q.answer === "follow_up").length;
+  const reviewDocs = detail.readiness.pending_document_count > 0;
   const payments = result
     ? result.federal_withholding
       + result.state_withholding
@@ -46,21 +51,21 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
       {result ? (
         <section className="result-hero" aria-labelledby="result-hero-title">
           <div>
-            <p className="result-hero__label">Current combined estimate</p>
+            <p className="result-hero__label">Federal and state · Net estimate</p>
             <h2 id="result-hero-title">
-              {refund >= 0 ? "Estimated refund" : "Estimated amount owed"}
+              {refund >= 0 ? "Net positive balance" : "Net negative balance"}
             </h2>
             <p className={refund >= 0 ? "result-hero__amount" : "result-hero__amount result-hero__amount--owed"}>
-              {formatCurrency(Math.abs(refund))}
+              {formatCurrency(Math.abs(refund), 2)}
             </p>
             <p className="result-hero__timestamp">Calculated {formatDate(detail.latest_estimate?.created_at)}</p>
           </div>
           <div className="result-equation" aria-label="How this estimate is formed">
-            <div><span>Payments</span><strong>{formatCurrency(payments)}</strong></div>
+            <div><span>Payments</span><strong>{formatCurrency(payments, 2)}</strong></div>
             <span aria-hidden="true">−</span>
-            <div><span>Estimated tax</span><strong>{formatCurrency(result.total_federal_tax + result.total_state_tax)}</strong></div>
+            <div><span>Estimated tax</span><strong>{formatCurrency(result.total_federal_tax + result.total_state_tax, 2)}</strong></div>
             <span aria-hidden="true">=</span>
-            <div><span>{refund >= 0 ? "Refund" : "Owed"}</span><strong>{formatCurrency(Math.abs(refund))}</strong></div>
+            <div><span>Net</span><strong>{formatCurrency(refund, 2)}</strong></div>
           </div>
           <button className="button button--paper" type="button" onClick={() => onView("estimate")}>
             Review the full estimate <span aria-hidden="true">→</span>
@@ -74,7 +79,7 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
             <h2>{detail.readiness.ready_to_calculate ? "Your profile is ready for an estimate" : "Finish the highlighted items"}</h2>
             <p>
               {detail.readiness.ready_to_calculate
-                ? "TaxSight will calculate locally by default and show every major step in the result."
+                ? "Review potential tax savings below or calculate now and revisit them later."
                 : detail.readiness.blockers[0] ?? "Review your information before calculating."}
             </p>
           </div>
@@ -83,11 +88,17 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
               {busy ? "Calculating…" : "Create estimate"}
             </button>
           ) : (
-            <button className="button button--secondary" type="button" onClick={() => onView("profile")}>Continue profile</button>
+            <button className="button button--secondary" type="button" onClick={() => onView(reviewDocs ? "documents" : "profile")}>{reviewDocs ? "Review documents" : "Continue profile"}</button>
           )}
         </section>
       )}
 
+      {result && <Balances result={result} />}
+      {detail.savings.length > 0 && <section className="savings-callout">
+        <div><h2>{unanswered ? "Check for missed deductions and credits" : "Savings review"}</h2>
+          <p>{unanswered} questions left · {followUp} saved for later</p></div>
+        <button className="button button--primary" onClick={() => onView("savings")}>Find tax savings →</button>
+      </section>}
       <div className="dashboard-grid">
         <section className="panel checklist-panel" aria-labelledby="checklist-title">
           <div className="panel-heading">
@@ -95,7 +106,7 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
               <p className="eyebrow">Return checklist</p>
               <h2 id="checklist-title">What’s done and what’s next</h2>
             </div>
-            <span>{detail.readiness.checklist.filter((item) => item.status === "complete").length}/5 complete</span>
+            <span>{detail.readiness.checklist.filter((item) => item.status === "complete").length}/{detail.readiness.checklist.filter(item => item.status !== "optional").length} complete</span>
           </div>
           <ol className="checklist">
             {detail.readiness.checklist.map((item, index) => (
@@ -136,7 +147,7 @@ export function Dashboard({ detail, onView, onCalculate, busy }: DashboardProps)
             <span className="local-panel__seal" aria-hidden="true">T</span>
             <div>
               <p className="eyebrow">Local by default</p>
-              <h2>Your data has a home. It’s here.</h2>
+              <h2>Saved on this device</h2>
               <p>No account or analytics. You decide if a calculation can use an external service.</p>
               <button className="text-button" type="button" onClick={() => onView("settings")}>See data controls</button>
             </div>

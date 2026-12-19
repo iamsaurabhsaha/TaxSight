@@ -283,18 +283,7 @@ class DocumentParser:
                 extracted_data.get("federal_withholding", 0),
                 "W-2 federal withholding",
             )
-            # Skip supplemental W-2s:
-            # - Near-zero wages (< $1)
-            # - Very small wages (< $500) with $0 federal withholding from same employer
-            #   (likely NJ UI/WF/SWF payroll tax W-2)
-            if wages < 1.0:
-                return profile
-            if wages < 500 and fed_withholding == 0:
-                # Check if we already have a W-2 from the same employer
-                employer = extracted_data.get("employer_name", "").upper().strip()
-                existing_employers = [w.employer_name.upper().strip() for w in profile.income.w2s]
-                if employer and employer in existing_employers:
-                    return profile  # Skip — supplemental W-2 from same employer
+            # Explicitly reviewed small or state-only forms can carry real withholding.
             w2 = W2Income(
                 employer_name=extracted_data.get("employer_name", ""),
                 wages=wages,
@@ -419,7 +408,7 @@ class DocumentParser:
                 "1098-E student loan interest",
             )
             if interest_amount > 0:
-                profile.adjustments.student_loan_interest = interest_amount
+                profile.adjustments.student_loan_interest += interest_amount
 
         elif doc_type == "consolidated_1099":
             payer = extracted_data.get("payer_name", "Brokerage")
@@ -565,7 +554,8 @@ class DocumentParser:
             "tax_year": doc.tax_year,
             "confidence": doc.confidence_score or 0.0,
             "classification_confidence": doc.classification_confidence or 0.0,
-            "needs_review": bool(doc.needs_review),
+            "needs_review": doc.applied_at is None and doc.review_status != "rejected",
+            "created_at": doc.created_at.isoformat() if doc.created_at else None,
             "review_status": doc.review_status or "pending",
             "applied": doc.applied_at is not None,
             "extracted_data": json.loads(doc.extracted_data) if doc.extracted_data else {},
@@ -609,6 +599,10 @@ class DocumentParser:
                 db.commit()
                 return self._document_to_dict(doc)
 
+            if doc.tax_year and doc.tax_year != db.get(Session, self.session_id).tax_year:
+                raise ValueError(
+                    "Year mismatch. Reject this upload and enter verified figures manually or upload the correct form."
+                )
             data = corrected_data if action == "correct" else json.loads(doc.extracted_data or "{}")
             validated = self._validate_review_data(doc.doc_type, data)
             doc.extracted_data = json.dumps(validated)
@@ -625,19 +619,14 @@ class DocumentParser:
     def _validate_review_data(self, doc_type: str, data: dict) -> dict:
         schema = Consolidated1099Data if doc_type == "consolidated_1099" else DOC_TYPE_SCHEMAS.get(doc_type)
         if schema is None:
-            if not isinstance(data, dict) or not data:
-                raise ValueError("Reviewed document data cannot be empty")
-            return data
+            raise ValueError("Unknown form. Reject and upload again with a supported form type.")
         try:
             validated = schema.model_validate(data).model_dump()
         except ValidationError as exc:
             raise ValueError(f"Reviewed values are invalid: {exc}") from exc
-        if not any(
-            (isinstance(value, str) and value.strip())
-            or (isinstance(value, bool) and value)
-            or (isinstance(value, (int, float)) and value != 0)
-            for value in validated.values()
-        ):
+        if validated.get("qualified_dividends", 0) > validated.get("ordinary_dividends", 0):
+            raise ValueError("Qualified dividends cannot exceed ordinary dividends.")
+        if not any(type(value) in (int, float) and value != 0 for value in validated.values()):
             raise ValueError("Reviewed document data cannot be empty")
         return validated
 
@@ -655,6 +644,8 @@ class DocumentParser:
             )
             if not doc:
                 raise ValueError("Document not found in this tax session")
+            if doc.tax_year and doc.tax_year != profile.tax_year:
+                raise ValueError("Document year does not match the return.")
             if doc.review_status not in {"accepted", "corrected"}:
                 raise ValueError("Review and accept this document before applying it")
             if doc.applied_at is not None:
@@ -708,9 +699,9 @@ class DocumentParser:
 
         # Check withholding consistency across docs
         total_doc_withholding = sum(
-            d["extracted_data"].get("federal_withholding", 0) for d in docs if d["extracted_data"]
+            d["extracted_data"].get("federal_withholding", 0) for d in docs if d["applied"] and d["extracted_data"]
         )
-        profile_withholding = profile.payments.federal_withholding
+        profile_withholding = profile.payments.total_federal_withholding()
         if total_doc_withholding > 0 and profile_withholding > 0:
             diff = abs(total_doc_withholding - profile_withholding)
             if diff > 100:

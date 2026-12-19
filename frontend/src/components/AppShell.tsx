@@ -4,6 +4,7 @@ import type { CalculationMode, TaxSession, ViewName } from "../types";
 
 interface AppShellProps {
   children: ReactNode;
+  busy?: boolean;
   view: ViewName;
   mode: CalculationMode;
   sessions: TaxSession[];
@@ -17,12 +18,13 @@ const NAVIGATION: Array<{ id: ViewName; label: string; mobileLabel: string; symb
   { id: "dashboard", label: "Overview", mobileLabel: "Home", symbol: "01" },
   { id: "documents", label: "Documents", mobileLabel: "Docs", symbol: "02" },
   { id: "profile", label: "Profile", mobileLabel: "Profile", symbol: "03" },
-  { id: "estimate", label: "Estimate", mobileLabel: "Estimate", symbol: "04" },
-  { id: "whatif", label: "What-if", mobileLabel: "What-if", symbol: "05" },
+  { id: "savings", label: "Find tax savings", mobileLabel: "Savings", symbol: "04" },
+  { id: "estimate", label: "Estimate", mobileLabel: "Estimate", symbol: "05" },
+  { id: "whatif", label: "What-if", mobileLabel: "What-if", symbol: "06" },
 ];
 
 export function AppShell({
-  children,
+  children, busy,
   view,
   mode,
   sessions,
@@ -43,6 +45,7 @@ export function AppShell({
 
           <label className="session-picker-label" htmlFor="session-picker">Current return</label>
           <select
+            disabled={busy}
             id="session-picker"
             className="session-picker"
             value={selectedSessionId}
@@ -81,7 +84,7 @@ export function AppShell({
             <span className="nav-item__symbol" aria-hidden="true">··</span>
             <span>Privacy & data</span>
           </button>
-          <button className="new-return-button" type="button" onClick={onNewReturn}>+ New return</button>
+          <button disabled={busy} className="new-return-button" type="button" onClick={onNewReturn}>+ New return</button>
         </div>
       </aside>
 
@@ -91,7 +94,11 @@ export function AppShell({
             <span className="brand-mark" aria-hidden="true">T</span>
             <span>TaxSight</span>
           </button>
-          <span className="mode-chip"><span className="status-dot" />{mode === "local" ? "Local" : "External"}</span>
+          <select aria-label="Switch return" disabled={busy} value={selectedSessionId}
+            onChange={event => onSelectSession(event.target.value)}>
+            {sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+          <button className="text-button" disabled={busy} onClick={onNewReturn}>+ New</button>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1}>{children}</main>
       </div>

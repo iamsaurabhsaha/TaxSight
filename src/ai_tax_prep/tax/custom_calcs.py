@@ -52,8 +52,14 @@ def calculate_withholding_and_refund(profile: TaxProfile, pe_result: dict) -> di
 
     PolicyEngine doesn't track withholding — we compute it from W-2 data + estimated payments.
     """
-    federal_withholding = profile.payments.total_federal_withholding()
-    state_withholding = profile.payments.total_state_withholding()
+    if profile.income.w2s:
+        federal_withholding = profile.income.total_federal_withholding() + profile.payments.other_federal_withholding
+        state_withholding = profile.income.total_state_withholding() + profile.payments.other_state_withholding
+    else:
+        federal_withholding = profile.payments.total_federal_withholding()
+        state_withholding = profile.payments.total_state_withholding()
+    federal_withholding = round(federal_withholding, 2)
+    state_withholding = round(state_withholding, 2)
     estimated_federal = profile.payments.estimated_federal_payments
     estimated_state = profile.payments.estimated_state_payments
 
@@ -61,11 +67,12 @@ def calculate_withholding_and_refund(profile: TaxProfile, pe_result: dict) -> di
     se_tax = pe_result.get("self_employment_tax", 0)
     state_tax = pe_result.get("state_income_tax", 0)
 
-    total_federal_tax = federal_tax + se_tax
+    total_federal_tax = round(federal_tax + se_tax, 2)
+    state_tax = round(state_tax, 2)
     total_federal_payments = federal_withholding + estimated_federal
 
-    federal_refund = total_federal_payments - total_federal_tax
-    state_refund = (state_withholding + estimated_state) - state_tax
+    federal_refund = round(total_federal_payments - total_federal_tax, 2)
+    state_refund = round(state_withholding + estimated_state - state_tax, 2)
 
     return {
         "federal_withholding": federal_withholding,
@@ -76,7 +83,7 @@ def calculate_withholding_and_refund(profile: TaxProfile, pe_result: dict) -> di
         "total_state_tax": state_tax,
         "federal_refund_or_owed": federal_refund,
         "state_refund_or_owed": state_refund,
-        "total_refund_or_owed": federal_refund + state_refund,
+        "total_refund_or_owed": round(federal_refund + state_refund, 2),
     }
 
 
@@ -84,9 +91,10 @@ def calculate_se_tax_detail(profile: TaxProfile) -> dict:
     """Calculate detailed self-employment tax breakdown."""
     net_se_income = profile.income.total_self_employment()
 
-    if net_se_income <= 0:
+    # Schedule SE, lines 4a–4c. Ordinary nonfarm method only.
+    if net_se_income * 0.9235 < 400:
         return {
-            "net_se_income": 0,
+            "net_se_income": net_se_income,
             "se_tax_base": 0,
             "ss_portion": 0,
             "medicare_portion": 0,
@@ -157,7 +165,7 @@ def calculate_effective_rates(profile: TaxProfile, pe_result: dict, custom_resul
         + profile.income.total_self_employment()
         + profile.income.total_interest()
         + profile.income.total_dividends()
-        + profile.income.total_capital_gains()
+        + profile.federal_capital_income()
         + profile.income.total_rental()
         + profile.income.total_retirement()
         + profile.income.other_income

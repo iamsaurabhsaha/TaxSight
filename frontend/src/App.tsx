@@ -8,9 +8,11 @@ import { Estimate } from "./components/Estimate";
 import { Onboarding } from "./components/Onboarding";
 import { PrivacySettings } from "./components/PrivacySettings";
 import { Profile } from "./components/Profile";
+import { Savings } from "./components/Savings";
 import { WhatIf } from "./components/WhatIf";
 import type {
   CalculationMode,
+  SavingsDecision,
   PrivacyInfo,
   ReturnDetail,
   TaxProfile,
@@ -77,6 +79,7 @@ export default function App() {
   const refreshDetail = useCallback(async (sessionId: string) => {
     const nextDetail = await api.getSession(sessionId);
     setDetail(nextDetail);
+    return nextDetail;
   }, []);
 
   const loadWorkspace = useCallback(async () => {
@@ -86,6 +89,7 @@ export default function App() {
       const [availableSessions, privacyInfo] = await Promise.all([api.listSessions(), api.getPrivacy()]);
       setSessions(availableSessions);
       setPrivacy(privacyInfo);
+      if (!privacyInfo.external_calculation_available) setMode("local");
       if (availableSessions.length === 0) {
         setDetail(null);
         setShowOnboarding(true);
@@ -175,11 +179,38 @@ export default function App() {
     }
   };
 
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  useEffect(() => { window.scrollTo({ top: 0, behavior: "instant" }); }, [view, selectedSessionId]);
+  const leave = () => {
+    if (busy || (dirty && !window.confirm("Discard unsaved profile changes?"))) return false;
+    setDirty(false);
+    setOperationError("");
+    return true;
+  };
+  const answerSavings = async (key: string, answer: SavingsDecision, amount?: number) => {
+    if (!detail) return;
+    const next = await runOperation(() => api.answerSavings(detail.session.id, detail.revision, key, answer, amount),
+      answer === "apply" ? "Amount saved. Recalculate to update your estimate." : undefined);
+    setDetail(next);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  };
+
   const saveProfile = async (profile: TaxProfile) => {
     if (!detail) return;
     try {
-      await runOperation(() => api.saveProfile(detail.session.id, profile), "Profile saved locally.");
-      await refreshDetail(detail.session.id);
+      const next = await runOperation(async () => {
+        await api.saveProfile(detail.session.id, profile, detail.revision);
+        return refreshDetail(detail.session.id);
+      }, "Profile saved locally.");
+      setDirty(false);
+      if (next.savings.some(q => !q.answer)) setView("savings");
+      else setView("dashboard");
     } catch {
       // The form remains populated so the user can retry.
     }
@@ -188,10 +219,11 @@ export default function App() {
   const uploadDocument = async (file: File, docType: string, allowExternalProcessing: boolean) => {
     if (!detail) return;
     try {
-      await runOperation(
+      const uploaded = await runOperation(
         () => api.uploadDocument(detail.session.id, file, docType, allowExternalProcessing),
         "Document processed and staged for your review.",
       );
+      if (uploaded.duplicate) setNotice("Already in your inbox. No duplicate was added.");
       await refreshDetail(detail.session.id);
     } catch (error) {
       // Keep the file selected so the user can change consent or retry.
@@ -210,7 +242,8 @@ export default function App() {
         () => api.reviewDocument(detail.session.id, documentId, action, data),
         action === "reject" ? "Document rejected and kept out of your profile." : "Reviewed values applied to your profile.",
       );
-      await refreshDetail(detail.session.id);
+      const next = await refreshDetail(detail.session.id);
+      if (next.savings.some(q => !q.answer)) setView("savings");
     } catch (error) {
       // Keep the review drawer open with its current values.
       throw error;
@@ -220,16 +253,21 @@ export default function App() {
   const calculate = async () => {
     if (!detail) return;
     try {
-      await runOperation(() => api.calculate(detail.session.id, mode), "Estimate updated.");
-      await refreshDetail(detail.session.id);
+      if (mode === "external" && !window.confirm("Send this return’s calculation inputs to PolicyEngine for this estimate?")) return;
+      await runOperation(async () => {
+        await api.calculate(detail.session.id, mode);
+        await refreshDetail(detail.session.id);
+      }, "Estimate updated.");
       setView("estimate");
     } catch {
       // The server message identifies any unresolved blockers.
     }
   };
 
-  const runWhatIf = async (changes: Record<string, number>): Promise<WhatIfResult> => {
+  const runWhatIf = async (changes: Record<string, number | string>): Promise<WhatIfResult> => {
     if (!detail) throw new Error("Open a return before running a scenario.");
+    if (mode === "external" && !window.confirm("Send both sets of calculation inputs to PolicyEngine for this comparison?"))
+      throw new Error("Comparison cancelled");
     return runOperation(() => api.whatIf(detail.session.id, mode, changes));
   };
 
@@ -266,7 +304,12 @@ export default function App() {
     return (
       <>
         {operationError && <div className="global-message global-message--error" role="alert">{operationError}</div>}
-        <Onboarding busy={busy} existingSessionCount={sessions.length} privacy={privacy} onBegin={createReturn} />
+        <Onboarding onResume={sessions.length ? () => {
+          const existing = sessions.find(item => item.id === selectedSessionId) ?? sessions[0];
+          window.localStorage.setItem(PRIVACY_KEY, "true");
+          setShowOnboarding(false);
+          void selectSession(existing.id);
+        } : undefined} busy={busy} existingSessionCount={sessions.length} privacy={privacy} onBegin={createReturn} />
       </>
     );
   }
@@ -277,9 +320,11 @@ export default function App() {
       mode={mode}
       sessions={sessions}
       selectedSessionId={detail.session.id}
-      onView={setView}
-      onSelectSession={selectSession}
+      busy={busy}
+      onView={next => { if (next !== view && leave()) setView(next); }}
+      onSelectSession={id => { if (leave()) void selectSession(id); }}
       onNewReturn={() => {
+        if (!leave()) return;
         setOperationError("");
         setShowOnboarding(true);
       }}
@@ -303,16 +348,22 @@ export default function App() {
       {view === "documents" && (
         <Documents
           documents={detail.documents}
+          externalProvider={privacy?.llm_is_local ? undefined : privacy?.llm_provider}
           maxDocumentSizeMb={privacy?.max_document_size_mb ?? 20}
           busy={busy}
           onUpload={uploadDocument}
           onReview={reviewDocument}
         />
       )}
-      {view === "profile" && <Profile profile={detail.profile} busy={busy} onSave={saveProfile} />}
+      {view === "savings" && <Savings detail={detail} busy={busy} onAnswer={answerSavings} onPreview={runWhatIf}
+        onProfile={() => setView("profile")} onDocuments={() => setView("documents")} onEstimate={() => setView("estimate")} />}
+      {view === "profile" && <Profile onDirty={setDirty} profile={detail.profile} busy={busy} onSave={saveProfile} />}
       {view === "estimate" && (
         <Estimate
           estimate={detail.latest_estimate}
+          sessionId={detail.session.id}
+          onSavings={() => setView("savings")}
+          followUp={detail.savings.filter(q => q.answer === "follow_up").map(q => q.title)}
           readiness={detail.readiness}
           scope={detail.scope}
           mode={mode}

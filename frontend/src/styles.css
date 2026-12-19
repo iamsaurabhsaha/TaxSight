@@ -2741,3 +2741,61 @@ p {
     box-shadow: none;
   }
 }
+
+/* Guided deduction and credit review */
+.sidebar { overflow-y: auto; }
+.savings-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(270px, 1fr); gap: 1.35rem; align-items: start; }
+.question-card, .savings-list { padding: clamp(1.2rem, 2.6vw, 2rem); }
+.question-card h2 { font-size: clamp(1.5rem, 2.5vw, 2.25rem); margin-bottom: .85rem; }
+.question-card .button-row, .question-card > .button { margin-top: 1.4rem; }
+.question-card form > small { display: block; color: var(--muted); margin-top: .6rem; }
+.question-card .money-input { max-width: 280px; }
+.guidance, .impact { margin: 1.3rem 0; padding: 1.2rem; border-radius: var(--radius-md); background: var(--pine-100); }
+.guidance p, .impact p, .savings-list > p:not(.eyebrow) { margin: .4rem 0; color: #425e54; font-size: .88rem; }
+.guidance a, .impact summary { color: var(--pine-800); font-weight: 650; font-size: .85rem; cursor: pointer; }
+.impact { background: var(--lime-light); }
+.impact h3 { font: bold 1.7rem Georgia, serif; }
+.impact details { margin-top: .8rem; }
+.question-card li { line-height: 1.5; margin-bottom: .6rem; font-size: .9rem; }
+.review-link { display:flex; gap:.75rem; width:100%; text-align:left; justify-content:space-between; align-items:center; padding:.95rem .55rem; background:none; border:0; border-bottom:1px solid var(--line); font-size:.88rem; font-weight:600; }
+.review-link span { color: var(--pine-700); font-size:.75rem; white-space:nowrap; }
+.review-link[aria-current], .review-link:hover { background:var(--pine-100); border-radius:8px; }
+.savings-list p + button { margin-top:.9rem; }
+.savings-callout { display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; padding:1.3rem 1.55rem; background:var(--lime-light); border:1px solid var(--pine-200); border-radius:var(--radius-md); }
+.savings-callout p { margin:0; font-size:.9rem; }
+.savings-callout h2 { margin-bottom:.25rem; }
+.balances { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+.balances > div { padding:1rem 1.25rem; border:1px solid var(--line); background:var(--paper); border-radius:var(--radius-md); }
+.balances strong { display:block; font-size:1.35rem; margin-top:.3rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.balances span { font-weight:650; font-size:.85rem; }
+.balances .debit { color:var(--red); }
+.balances small { grid-column:1/-1; color:var(--muted); }
+@media (max-width: 900px) {
+ .savings-layout { grid-template-columns: minmax(0,1fr); }
+ .mobile-nav { grid-template-columns:repeat(7,minmax(0,1fr)); }
+ .mobile-nav__item { padding:0; }
+ .mobile-header select { max-width:38vw; border:1px solid var(--line); background:var(--paper); padding:.45rem; border-radius:8px; font-size:.8rem; }
+ .onboarding-story { min-height:0; padding:1.4rem; }
+ .onboarding-story__content { padding:2rem 0 0; }
+ .onboarding-story h1 { font-size:2.4rem; }
+ .onboarding-story__note, .privacy-promise { display:none; }
+ .onboarding-form { padding:1.6rem 1.2rem; }
+}
+@media (max-width: 480px) {
+ .balances { grid-template-columns:1fr; }
+ .savings-callout .button { width:100%; }
+}
+
+.savings-layout > *, .page-stack > * { min-width:0; }
+.savings-list { overflow-wrap:anywhere; }
+.result-hero { grid-template-columns:minmax(0, .8fr) minmax(0, 1.2fr); }
+.result-hero > .button { grid-column:1/-1; justify-self:start; }
+.result-hero__amount { font-size:clamp(2rem,4vw,3.6rem); overflow-wrap:anywhere; }
+.result-equation strong { overflow-wrap:anywhere; }
+@media (max-width: 700px) {
+ .result-hero { grid-template-columns:1fr; }
+ .result-equation { grid-template-columns:1fr; }
+ .result-equation div { display:flex; justify-content:space-between; align-items:center; }
+ .result-equation > span { display:none; }
+ .form-grid, .page-stack { grid-template-columns:minmax(0,1fr); }
+}

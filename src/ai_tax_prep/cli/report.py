@@ -11,7 +11,7 @@ from rich.table import Table
 from ai_tax_prep.core.session import SessionManager
 from ai_tax_prep.export.pdf_report import generate_report
 from ai_tax_prep.export.templates import format_currency, format_percentage
-from ai_tax_prep.tax.engine import TaxEngine
+from ai_tax_prep.tax.engine import TaxCalculationUnavailableError, TaxEngine
 
 console = Console()
 
@@ -48,7 +48,11 @@ def run_calculate(session_name: str):
     engine = TaxEngine(session_id=session.id)
 
     with console.status("Calculating taxes..."):
-        result = engine.calculate(profile)
+        try:
+            result = engine.calculate(profile)
+        except TaxCalculationUnavailableError as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(1) from exc
 
     _display_results(result)
 
@@ -76,7 +80,7 @@ def run_calculate(session_name: str):
                 console.print(f"  [green]✓[/green] {s['name']}{value}")
         if possible:
             for s in possible:
-                console.print(f"  [yellow]?[/yellow] {s['name']} — {s['explanation'][:80]}...")
+                console.print(f"  [yellow]?[/yellow] {s['name']} — {s['explanation']}")
 
     console.print()
     console.print(f"[dim]Run 'taxsight report --name \"{session_name}\"' to generate a PDF report.[/dim]")
@@ -99,7 +103,11 @@ def run_report(session_name: str, output: str | None = None):
 
     # Calculate
     with console.status("Calculating taxes..."):
-        result = engine.calculate(profile)
+        try:
+            result = engine.calculate(profile)
+        except TaxCalculationUnavailableError as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(1) from exc
 
     # Generate explanation
     with console.status("Generating summary..."):
@@ -152,7 +160,7 @@ def run_whatif(session_name: str, scenario: str):
     try:
         with console.status("Running what-if scenario..."):
             result = engine.what_if(profile, changes)
-    except ValueError as exc:
+    except (ValueError, TaxCalculationUnavailableError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(2) from exc
 
@@ -211,7 +219,7 @@ def _display_results(result: dict):
     table.add_row("", "")
     table.add_row("[bold underline]TAXES[/bold underline]", "")
     table.add_row("Federal Income Tax", format_currency(result.get("federal_income_tax", 0)))
-    se_tax = result.get("se_tax_detail", {}).get("total_se_tax", 0)
+    se_tax = result.get("self_employment_tax", 0)
     if se_tax > 0:
         table.add_row("Self-Employment Tax", format_currency(se_tax))
     table.add_row("Total Federal Tax", format_currency(result.get("total_federal_tax", 0)))
@@ -240,7 +248,7 @@ def _display_results(result: dict):
 
     table.add_row("", "")
     style = "green bold" if total_ro >= 0 else "red bold"
-    table.add_row(f"[{style}]TOTAL REFUND / (OWED)[/{style}]", f"[{style}]{format_currency(total_ro)}[/{style}]")
+    table.add_row(f"[{style}]NET BALANCE[/{style}]", f"[{style}]{format_currency(total_ro)}[/{style}]")
 
     table.add_row("", "")
     table.add_row("Effective Total Rate", format_percentage(result.get("effective_total_rate", 0)))

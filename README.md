@@ -7,6 +7,26 @@ PolicyEngine calculation, and clearly labeled what-if scenarios.
 > **Important:** TaxSight provides informational estimates. It does not prepare, sign, transmit,
 > or e-file a tax return, and it is not a substitute for a tax professional or filing software.
 
+## Find tax savings
+
+After you save a complete profile or finish reviewing uploaded forms, TaxSight asks about possible
+deductions and credits. Open **Find tax savings** from the overview to resume or change an answer.
+The terminal interview offers the same review before calculation. No AI service is needed for this step.
+
+- The questions adapt to your filing status, age, dependents, income, state and recorded amounts.
+  For example, entering mortgage interest brings the property tax and escrow check forward.
+- **Preview tax impact** compares your current return with a temporary copy. Review the calculation
+  mode and assumptions, then confirm a verified annual amount to save it. A deduction can have zero impact.
+- **Review later** keeps an item on the local checklist. A question about a credit never grants it.
+  TaxSight links each question to the relevant 2025 IRS publication or instructions. Opening a source
+  takes you to the IRS website.
+- Financial changes hide the old estimate and prevent downloading its PDF. Recalculate to refresh
+  the federal and state balances. Each jurisdiction is settled separately.
+
+Try the synthetic demo. Select **Student loan interest**, choose **Yes**, enter **1000** and
+preview the change. Select **Back** to leave the profile untouched, or verify and save the amount.
+See [the screening rules and limitations](docs/SAVINGS.md).
+
 ## What is new in 0.2
 
 - A responsive local web interface with no account, telemetry, remote fonts, or analytics
@@ -26,8 +46,7 @@ PolicyEngine calculation, and clearly labeled what-if scenarios.
 TaxSight supports Python 3.11 through 3.13.
 
 ```bash
-git clone https://github.com/iamsaurabhsaha/TaxSight.git
-cd TaxSight
+# From the project directory containing pyproject.toml
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[policyengine]"
@@ -38,6 +57,9 @@ taxsight ui
 
 The built interface is included in the package, so Node.js is not needed to run TaxSight. To start
 without opening a browser window, use `taxsight ui --no-open`.
+On macOS, after installation in this folder’s `.venv`, double-click `Start-TaxSight.command`.
+The first launch can migrate an existing database. Back up existing returns before upgrading.
+For a separate test workspace, run `TAX_PREP_DB_PATH="$PWD/.test-data/demo.db" taxsight ui`.
 
 TaxSight starts in device-only mode. Manual entry and local tax calculation do not require an LLM.
 Document extraction and the conversational interview use local Ollama by default.
@@ -47,7 +69,7 @@ Document extraction and the conversational interview use local Ollama by default
 1. Create a return or explore the synthetic demo.
 2. Enter household and income details, or process tax documents.
 3. Accept, correct, or reject every extracted document record.
-4. Review the readiness and supported-scope messages.
+4. Check for missing deductions and credits, then review any scope warnings.
 5. Create a local estimate and inspect the full calculation path.
 6. Explore temporary what-if scenarios without changing the saved profile.
 
@@ -185,9 +207,9 @@ The repository uses `uv.lock` and `frontend/package-lock.json` for reproducible 
 ```bash
 # Python
 uv sync --frozen --extra dev --extra policyengine
-uv run ruff format --check src tests
-uv run ruff check src tests
-uv run pytest --cov=ai_tax_prep
+uv run --no-sync ruff format --check src tests
+uv run --no-sync ruff check src tests
+uv run --no-sync pytest --cov=ai_tax_prep
 
 # Frontend
 cd frontend

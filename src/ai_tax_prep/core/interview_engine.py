@@ -263,7 +263,7 @@ class InterviewEngine:
         lines = []
 
         lines.append(f"Filing Status: {p.personal_info.filing_status}")
-        lines.append(f"Age 65+: {'Yes' if p.personal_info.age >= 65 else 'No'}")
+        lines.append(f"Age at year end: {p.personal_info.age or 'Unknown'}")
         lines.append(f"State: {p.personal_info.state_of_residence}")
         lines.append(f"Dependents: {len(p.personal_info.dependents)}")
 
@@ -339,7 +339,7 @@ class InterviewEngine:
     def _get_document_summary(self) -> str:
         """Get a summary of uploaded documents and extracted data, excluding skipped ones."""
         try:
-            from ai_tax_prep.documents.parser import DocumentParser, _safe_float
+            from ai_tax_prep.documents.parser import DocumentParser
 
             parser = DocumentParser(self.session_id, self.llm)
             docs = parser.get_documents()
@@ -352,24 +352,6 @@ class InterviewEngine:
                 data = doc.get("extracted_data", {})
                 conf = doc.get("confidence", 0)
                 doc_type = doc.get("doc_type", "unknown")
-
-                # Skip supplemental W-2s (low wages, same employer already captured)
-                if doc_type == "w2":
-                    wages = _safe_float(data.get("wages", 0))
-                    fed_wh = _safe_float(data.get("federal_withholding", 0))
-                    if wages < 500 and fed_wh == 0:
-                        # Check if another W-2 from same employer exists
-                        employer = data.get("employer_name", "").upper().strip()
-                        other_w2s = [
-                            d
-                            for d in docs
-                            if d.get("doc_type") == "w2"
-                            and d is not doc
-                            and d.get("extracted_data", {}).get("employer_name", "").upper().strip() == employer
-                            and _safe_float(d.get("extracted_data", {}).get("wages", 0)) >= 500
-                        ]
-                        if other_w2s:
-                            continue  # Skip this supplemental W-2
 
                 label = DOC_TYPE_NAMES.get(doc_type, doc_type)
                 lines.append(f"\n{label} (confidence: {conf:.0%}):")
@@ -579,6 +561,13 @@ class InterviewEngine:
                 self._set_pending_income_types([])
 
         # Parse and validate the full step before persisting any profile mutation.
+        if step.id == "personal_info" and not extracted_data:
+            return {
+                "response": "Enter your state and age at the end of the tax year.",
+                "action": "continue",
+                "next_step": None,
+                "warnings": [],
+            }
         if extracted_data and not self._apply_extracted_data(step.id, extracted_data):
             return {
                 "response": display_text or "Some details were missing or invalid. Please try again.",
@@ -676,11 +665,15 @@ class InterviewEngine:
 
         elif step_id == "personal_info":
             state_value = data.get("state_of_residence")
-            is_65 = _safe_bool(data.get("is_65_or_older"))
-            if not isinstance(state_value, str) or not state_value.strip() or is_65 is None:
+            from ai_tax_prep.tax.capabilities import US_STATE_CODES
+
+            age = _safe_int(data.get("age"))
+            if not isinstance(state_value, str) or state_value.strip().upper() not in US_STATE_CODES:
+                return False
+            if age is None or not 1 <= age <= 125:
                 return False
             self.profile.personal_info.state_of_residence = state_value.upper().strip()
-            self.profile.personal_info.age = 66 if is_65 else 35
+            self.profile.personal_info.age = age
 
         elif step_id == "dependents":
             raw_dependents = data.get("dependents", [])

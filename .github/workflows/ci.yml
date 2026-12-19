@@ -23,9 +23,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: uv sync --frozen --extra dev
-      - run: uv run ruff format --check src tests
-      - run: uv run ruff check src tests
-      - run: uv run pytest --cov=ai_tax_prep --cov-report=term-missing
+      - run: uv run --no-sync ruff format --check src tests
+      - run: uv run --no-sync ruff check src tests
+      - run: uv run --no-sync pytest --cov=ai_tax_prep --cov-report=term-missing
 
   frontend-and-package:
     name: Frontend and wheel
@@ -47,7 +47,8 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - run: uv sync --frozen --extra dev
+      - run: uv sync --frozen --extra dev --extra policyengine
+      - run: uv run --no-sync pytest tests/unit/test_savings.py::test_installed_policyengine_integration
       - run: uv build
       - run: uv venv .wheel-smoke
       - run: uv pip install --python .wheel-smoke/bin/python dist/*.whl

@@ -169,8 +169,8 @@ _register(
         id="personal_info",
         category="basics",
         title="Personal Information",
-        description="Collect only what's needed: state of residence and whether 65+.",
-        required_fields=["state_of_residence", "is_65_or_older"],
+        description="Collect only what's needed: state of residence and age at year end.",
+        required_fields=["state_of_residence", "age"],
         next_step="dependents",
     )
 )
@@ -460,7 +460,7 @@ _register(
         title="Tax Credits",
         description=(
             "Ask about potential tax credits: child tax credit, education credits, "
-            "energy credits, etc. The system will also auto-detect eligible credits."
+            "energy credits, etc. Eligibility requires verification."
         ),
         required_fields=[],
         skippable=True,

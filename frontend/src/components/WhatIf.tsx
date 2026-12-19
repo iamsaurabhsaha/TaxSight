@@ -10,10 +10,10 @@ interface WhatIfProps {
 }
 
 export function WhatIf({ busy, canCalculate, onRun }: WhatIfProps) {
-  const [ira, setIra] = useState(0);
-  const [hsa, setHsa] = useState(0);
-  const [income, setIncome] = useState(0);
-  const [donation, setDonation] = useState(0);
+  const [ira, setIra] = useState("");
+  const [hsa, setHsa] = useState("");
+  const [income, setIncome] = useState("");
+  const [donation, setDonation] = useState("");
   const [comparison, setComparison] = useState<WhatIfResult | null>(null);
 
   const runScenario = async () => {
@@ -23,7 +23,7 @@ export function WhatIf({ busy, canCalculate, onRun }: WhatIfProps) {
         hsa_contribution: hsa,
         additional_income: income,
         charitable_donation: donation,
-      }).filter(([, value]) => value !== 0),
+      }).filter(([, value]) => value !== "").map(([key, value]) => [key, Number(value)]),
     );
     if (Object.keys(changes).length === 0) return;
     try {
@@ -53,29 +53,29 @@ export function WhatIf({ busy, canCalculate, onRun }: WhatIfProps) {
             <label>
               <span>IRA contribution</span>
               <small>Replace the saved IRA contribution</small>
-              <span className="money-input"><b>$</b><input type="number" min="0" step="100" value={ira} onChange={(event) => setIra(Number(event.target.value))} /></span>
+              <span className="money-input"><b>$</b><input type="number" min="0" step="0.01" disabled={busy} placeholder="Unchanged" value={ira} onChange={(event) => { setComparison(null); setIra(event.target.value); }} /></span>
             </label>
             <label>
               <span>HSA contribution</span>
               <small>Replace the saved HSA contribution</small>
-              <span className="money-input"><b>$</b><input type="number" min="0" step="100" value={hsa} onChange={(event) => setHsa(Number(event.target.value))} /></span>
+              <span className="money-input"><b>$</b><input type="number" min="0" step="0.01" disabled={busy} placeholder="Unchanged" value={hsa} onChange={(event) => { setComparison(null); setHsa(event.target.value); }} /></span>
             </label>
             <label>
               <span>Additional income</span>
               <small>Add temporary income</small>
-              <span className="money-input"><b>$</b><input type="number" step="100" value={income} onChange={(event) => setIncome(Number(event.target.value))} /></span>
+              <span className="money-input"><b>$</b><input type="number" step="0.01" disabled={busy} placeholder="Unchanged" value={income} onChange={(event) => { setComparison(null); setIncome(event.target.value); }} /></span>
             </label>
             <label>
               <span>Charitable donation</span>
               <small>Add to cash donations</small>
-              <span className="money-input"><b>$</b><input type="number" min="0" step="100" value={donation} onChange={(event) => setDonation(Number(event.target.value))} /></span>
+              <span className="money-input"><b>$</b><input type="number" min="0" step="0.01" disabled={busy} placeholder="Unchanged" value={donation} onChange={(event) => { setComparison(null); setDonation(event.target.value); }} /></span>
             </label>
           </div>
           {!canCalculate && <p className="inline-alert">Complete the return blockers before running a scenario.</p>}
           <button
             className="button button--primary button--wide"
             type="button"
-            disabled={!canCalculate || busy || [ira, hsa, income, donation].every((value) => value === 0)}
+            disabled={!canCalculate || busy || Number(ira) < 0 || Number(hsa) < 0 || Number(donation) < 0 || [ira, hsa, income, donation].every((value) => value === "")}
             onClick={runScenario}
           >
             {busy ? "Comparing…" : "Compare scenario"}
@@ -101,9 +101,13 @@ export function WhatIf({ busy, canCalculate, onRun }: WhatIfProps) {
                 <div role="row"><span role="rowheader">Federal tax</span><span>{formatCurrency(comparison.baseline.total_federal_tax)}</span><span>{formatCurrency(comparison.scenario.total_federal_tax)}</span></div>
                 <div role="row"><span role="rowheader">Refund / owed</span><span>{formatCurrency(comparison.baseline.total_refund_or_owed)}</span><span>{formatCurrency(comparison.scenario.total_refund_or_owed)}</span></div>
               </div>
+              <details className="scenario-disclaimer">
+                <summary>{comparison.scenario.engine_used === "fallback" ? "Limited fallback estimate" : "Calculation assumptions"}</summary>
+                <ul>{comparison.scenario.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+              </details>
               <div className="scenario-disclaimer">
                 <strong>Keep this in context.</strong>
-                <p>This is an estimate of a hypothetical change—not a recommendation or an eligibility, deductibility, or contribution-limit check.</p>
+                <p>Verify eligibility, deductibility and contribution limits before making a decision.</p>
               </div>
             </>
           ) : (

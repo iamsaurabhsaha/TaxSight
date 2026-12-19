@@ -70,12 +70,12 @@ def build_deduction_section(result: dict) -> list[tuple[str, str]]:
 
 def build_tax_section(result: dict) -> list[tuple[str, str]]:
     """Build tax calculation section rows."""
-    se_detail = result.get("se_tax_detail", {})
+    se_tax = result.get("self_employment_tax", result.get("se_tax_detail", {}).get("total_se_tax", 0))
     rows = [
         ("Federal Income Tax", format_currency(result.get("federal_income_tax", 0))),
     ]
-    if se_detail.get("total_se_tax", 0) > 0:
-        rows.append(("Self-Employment Tax", format_currency(se_detail["total_se_tax"])))
+    if se_tax > 0:
+        rows.append(("Self-Employment Tax", format_currency(se_tax)))
     rows.extend(
         [
             ("Total Federal Tax", format_currency(result.get("total_federal_tax", 0))),
@@ -103,6 +103,7 @@ def build_refund_section(result: dict) -> list[tuple[str, str]]:
         ("Federal Withholding", format_currency(result.get("federal_withholding", 0))),
         ("Estimated Federal Payments", format_currency(result.get("estimated_federal_payments", 0))),
         ("State Withholding", format_currency(result.get("state_withholding", 0))),
+        ("Estimated State Payments", format_currency(result.get("estimated_state_payments", 0))),
         ("", ""),
     ]
 
@@ -124,7 +125,7 @@ def build_refund_section(result: dict) -> list[tuple[str, str]]:
     )
     rows.append(
         (
-            "TOTAL REFUND" if total_ro >= 0 else "TOTAL AMOUNT OWED",
+            "NET BALANCE (positive)" if total_ro >= 0 else "NET BALANCE (negative)",
             format_currency(abs(total_ro)),
         )
     )

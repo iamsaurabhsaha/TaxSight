@@ -293,6 +293,9 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
     calculation_succeeded = False
     try:
         tax_engine = TaxEngine(session_id=session.id)
+        from ai_tax_prep.cli.savings import review_savings
+
+        review_savings(engine.profile, tax_engine, lambda: engine._save_profile(), console)
         result = tax_engine.calculate(engine.profile)
         calculation_succeeded = True
 
@@ -316,7 +319,7 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
         se = engine.profile.income.total_self_employment()
         if se > 0:
             breakdown.append(f"  Self-Employment:            {format_currency(se)}")
-        cg = engine.profile.income.total_capital_gains()
+        cg = engine.profile.federal_capital_income()
         if cg != 0:
             breakdown.append(f"  Capital Gains/Losses:       {format_currency(cg)}")
         rental = engine.profile.income.total_rental()
@@ -334,12 +337,16 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
         adj = engine.profile.adjustments
         if adj.student_loan_interest > 0:
             breakdown.append(
-                f"  Student Loan Interest:      {format_currency(adj.student_loan_interest)} (see note below)"
+                f"  Student Loan Interest:      {format_currency(adj.student_loan_interest)} (before limits)"
             )
         if adj.hsa_contributions > 0:
             breakdown.append(f"  HSA Contributions:          {format_currency(adj.hsa_contributions)}")
         if adj.ira_contributions > 0:
             breakdown.append(f"  IRA Contributions:          {format_currency(adj.ira_contributions)}")
+        if adj.educator_expenses:
+            breakdown.append(f"  Educator expenses:          {format_currency(adj.educator_expenses)}")
+        if adj.self_employment_health_insurance:
+            breakdown.append(f"  SE health insurance:        {format_currency(adj.self_employment_health_insurance)}")
         if adj.total() == 0:
             breakdown.append("  (none)")
         breakdown.append(f"  [bold]Adjusted Gross Income:     {format_currency(result.get('agi', 0))}[/bold]")
@@ -359,7 +366,7 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
         breakdown.append("")
         breakdown.append("[bold underline]FEDERAL TAX[/bold underline]")
         breakdown.append(f"  Income Tax:                 {format_currency(result.get('federal_income_tax', 0))}")
-        se_tax = result.get("se_tax_detail", {}).get("total_se_tax", 0)
+        se_tax = result.get("self_employment_tax", 0)
         if se_tax > 0:
             breakdown.append(f"  Self-Employment Tax:        {format_currency(se_tax)}")
         breakdown.append(
@@ -398,9 +405,9 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
 
         breakdown.append("")
         if total_ro >= 0:
-            breakdown.append(f"  [bold green]>>> TOTAL REFUND: {format_currency(total_ro)} <<<[/bold green]")
+            breakdown.append(f"  [bold green]>>> NET POSITIVE BALANCE: {format_currency(total_ro)} <<<[/bold green]")
         else:
-            breakdown.append(f"  [bold red]>>> TOTAL OWED: {format_currency(abs(total_ro))} <<<[/bold red]")
+            breakdown.append(f"  [bold red]>>> NET NEGATIVE BALANCE: {format_currency(abs(total_ro))} <<<[/bold red]")
         breakdown.append("")
         breakdown.append(f"  Effective Tax Rate: {result.get('effective_total_rate', 0):.1f}%")
 
@@ -415,7 +422,7 @@ def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
         applicable = [s for s in suggestions if s.get("applies") is True]
         if applicable:
             console.print()
-            console.print("[bold]Tax Savings Opportunities:[/bold]")
+            console.print("[bold]Credits already included in this estimate[/bold]")
             for s in applicable[:3]:
                 value = f" ({format_currency(s['estimated_value'])})" if s.get("estimated_value") else ""
                 console.print(f"  [green]•[/green] {s['name']}{value}")
