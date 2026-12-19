@@ -1,0 +1,122 @@
+import type { ReactNode } from "react";
+
+import type { CalculationMode, TaxSession, ViewName } from "../types";
+
+interface AppShellProps {
+  children: ReactNode;
+  view: ViewName;
+  mode: CalculationMode;
+  sessions: TaxSession[];
+  selectedSessionId: string;
+  onView: (view: ViewName) => void;
+  onSelectSession: (sessionId: string) => void;
+  onNewReturn: () => void;
+}
+
+const NAVIGATION: Array<{ id: ViewName; label: string; mobileLabel: string; symbol: string }> = [
+  { id: "dashboard", label: "Overview", mobileLabel: "Home", symbol: "01" },
+  { id: "documents", label: "Documents", mobileLabel: "Docs", symbol: "02" },
+  { id: "profile", label: "Profile", mobileLabel: "Profile", symbol: "03" },
+  { id: "estimate", label: "Estimate", mobileLabel: "Estimate", symbol: "04" },
+  { id: "whatif", label: "What-if", mobileLabel: "What-if", symbol: "05" },
+];
+
+export function AppShell({
+  children,
+  view,
+  mode,
+  sessions,
+  selectedSessionId,
+  onView,
+  onSelectSession,
+  onNewReturn,
+}: AppShellProps) {
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <aside className="sidebar">
+        <div>
+          <button className="brand-lockup brand-button" type="button" onClick={() => onView("dashboard")}>
+            <span className="brand-mark" aria-hidden="true">T</span>
+            <span>TaxSight</span>
+          </button>
+
+          <label className="session-picker-label" htmlFor="session-picker">Current return</label>
+          <select
+            id="session-picker"
+            className="session-picker"
+            value={selectedSessionId}
+            onChange={(event) => onSelectSession(event.target.value)}
+          >
+            {sessions.map((session) => (
+              <option key={session.id} value={session.id}>{session.name} · {session.tax_year}</option>
+            ))}
+          </select>
+
+          <nav className="primary-nav" aria-label="Return sections">
+            {NAVIGATION.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={view === item.id ? "nav-item nav-item--active" : "nav-item"}
+                aria-current={view === item.id ? "page" : undefined}
+                onClick={() => onView(item.id)}
+              >
+                <span className="nav-item__symbol" aria-hidden="true">{item.symbol}</span>
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="local-status">
+            <span className="status-dot" aria-hidden="true" />
+            <span>
+              <strong>{mode === "local" ? "Device-only mode" : "External mode"}</strong>
+              <small>{mode === "local" ? "No calculation data sent" : "Consent required per estimate"}</small>
+            </span>
+          </div>
+          <button className="nav-item nav-item--settings" type="button" onClick={() => onView("settings")}>
+            <span className="nav-item__symbol" aria-hidden="true">··</span>
+            <span>Privacy & data</span>
+          </button>
+          <button className="new-return-button" type="button" onClick={onNewReturn}>+ New return</button>
+        </div>
+      </aside>
+
+      <div className="workspace">
+        <header className="mobile-header">
+          <button className="brand-lockup brand-button" type="button" onClick={() => onView("dashboard")}>
+            <span className="brand-mark" aria-hidden="true">T</span>
+            <span>TaxSight</span>
+          </button>
+          <span className="mode-chip"><span className="status-dot" />{mode === "local" ? "Local" : "External"}</span>
+        </header>
+        <main id="main-content" className="main-content" tabIndex={-1}>{children}</main>
+      </div>
+
+      <nav className="mobile-nav" aria-label="Return sections">
+        {NAVIGATION.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={view === item.id ? "mobile-nav__item mobile-nav__item--active" : "mobile-nav__item"}
+            onClick={() => onView(item.id)}
+          >
+            <span aria-hidden="true">{item.symbol}</span>
+            {item.mobileLabel}
+          </button>
+        ))}
+        <button
+          type="button"
+          className={view === "settings" ? "mobile-nav__item mobile-nav__item--active" : "mobile-nav__item"}
+          onClick={() => onView("settings")}
+        >
+          <span aria-hidden="true">··</span>
+          Data
+        </button>
+      </nav>
+    </div>
+  );
+}

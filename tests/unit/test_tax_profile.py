@@ -1,6 +1,9 @@
 """Tests for tax profile model."""
 
+import math
 
+import pytest
+from pydantic import ValidationError
 
 from ai_tax_prep.core.tax_profile import (
     Adjustments,
@@ -8,6 +11,7 @@ from ai_tax_prep.core.tax_profile import (
     Income,
     InterestIncome,
     ItemizedDeductions,
+    Payments,
     SelfEmploymentIncome,
     TaxProfile,
     W2Income,
@@ -49,37 +53,47 @@ class TestCapitalGain:
 
 class TestIncome:
     def test_total_wages(self):
-        income = Income(w2s=[
-            W2Income(wages=50000),
-            W2Income(wages=30000),
-        ])
+        income = Income(
+            w2s=[
+                W2Income(wages=50000),
+                W2Income(wages=30000),
+            ]
+        )
         assert income.total_wages() == 80000
 
     def test_total_self_employment(self):
-        income = Income(self_employment=[
-            SelfEmploymentIncome(gross_income=100000, expenses=20000),
-        ])
+        income = Income(
+            self_employment=[
+                SelfEmploymentIncome(gross_income=100000, expenses=20000),
+            ]
+        )
         assert income.total_self_employment() == 80000
 
     def test_total_interest_excludes_tax_exempt(self):
-        income = Income(interest=[
-            InterestIncome(amount=1000, is_tax_exempt=False),
-            InterestIncome(amount=500, is_tax_exempt=True),
-        ])
+        income = Income(
+            interest=[
+                InterestIncome(amount=1000, is_tax_exempt=False),
+                InterestIncome(amount=500, is_tax_exempt=True),
+            ]
+        )
         assert income.total_interest() == 1000
 
     def test_total_capital_gains_mixed(self):
-        income = Income(capital_gains=[
-            CapitalGain(proceeds=10000, cost_basis=5000),
-            CapitalGain(proceeds=3000, cost_basis=8000),
-        ])
+        income = Income(
+            capital_gains=[
+                CapitalGain(proceeds=10000, cost_basis=5000),
+                CapitalGain(proceeds=3000, cost_basis=8000),
+            ]
+        )
         assert income.total_capital_gains() == 0  # 5000 + (-5000)
 
     def test_total_federal_withholding(self):
-        income = Income(w2s=[
-            W2Income(federal_withholding=5000),
-            W2Income(federal_withholding=3000),
-        ])
+        income = Income(
+            w2s=[
+                W2Income(federal_withholding=5000),
+                W2Income(federal_withholding=3000),
+            ]
+        )
         assert income.total_federal_withholding() == 8000
 
     def test_empty_income(self):
@@ -137,3 +151,35 @@ class TestTaxProfile:
         profile = sample_profile_married_with_dependents
         assert len(profile.personal_info.dependents) == 2
         assert profile.summary()["dependents"] == 2
+
+    def test_non_w2_withholding_roundtrips_without_duplication(self):
+        profile = TaxProfile(
+            payments=Payments(
+                federal_withholding=1_000,
+                other_federal_withholding=250,
+                state_withholding=400,
+                other_state_withholding=50,
+            )
+        )
+
+        restored = TaxProfile.from_json(profile.to_json())
+
+        assert restored.payments.total_federal_withholding() == 1_250
+        assert restored.payments.total_state_withholding() == 450
+
+    @pytest.mark.parametrize("invalid", [-1, math.inf, -math.inf, math.nan])
+    def test_invalid_monetary_values_are_rejected(self, invalid):
+        with pytest.raises(ValidationError):
+            W2Income(wages=invalid)
+
+    def test_assignment_is_validated_after_model_creation(self):
+        profile = TaxProfile()
+
+        with pytest.raises(ValidationError):
+            profile.payments.estimated_federal_payments = -1
+
+        with pytest.raises(ValidationError):
+            profile.personal_info.age = 126
+
+        with pytest.raises(ValidationError):
+            profile.income.other_income = math.inf

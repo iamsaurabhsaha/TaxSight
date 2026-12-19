@@ -1,6 +1,5 @@
 """Chat context management — token tracking, auto-summarization, checkpointing."""
 
-
 from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.db.database import get_session_factory, init_db
 from ai_tax_prep.db.repository import ChatRepository
@@ -34,10 +33,12 @@ class ContextManager:
 
             if summary:
                 # Start with summary as a system-level context
-                result.append({
-                    "role": "system",
-                    "content": f"Summary of earlier conversation:\n{summary.summary_text}",
-                })
+                result.append(
+                    {
+                        "role": "system",
+                        "content": f"Summary of earlier conversation:\n{summary.summary_text}",
+                    }
+                )
                 # Only include messages after the summary
                 messages = [m for m in messages if m.id > summary.messages_end_id]
 
@@ -83,9 +84,7 @@ class ContextManager:
                     return False
 
             # Build summarization prompt
-            conversation_text = "\n".join(
-                f"{m.role}: {m.content}" for m in to_summarize
-            )
+            conversation_text = "\n".join(f"{m.role}: {m.content}" for m in to_summarize)
 
             prompt = f"""{existing_context}Summarize this tax preparation conversation. Focus on:
 1. Key facts collected (filing status, income amounts, deductions, etc.)

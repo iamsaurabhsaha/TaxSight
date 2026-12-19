@@ -4,19 +4,26 @@ from ai_tax_prep.core.tax_profile import TaxProfile
 
 
 def apply_adjustment_phaseouts(profile: TaxProfile, agi: float) -> dict:
-    """Apply income-based phaseouts to adjustments.
+    """Apply 2025 adjustment caps and phaseouts.
 
-    Returns dict of corrected adjustment amounts and any warnings.
+    ``agi`` is modified AGI before the student-loan-interest deduction. The
+    parameter name is retained for backwards compatibility.
     """
     corrections = {}
     warnings = []
 
-    # Student loan interest deduction phaseout (2025)
-    # Single: phaseout starts at $85,000, fully phased out at $100,000
-    # MFJ: phaseout starts at $170,000, fully phased out at $200,000
     sli = profile.adjustments.student_loan_interest
     if sli > 0:
-        if profile.personal_info.filing_status == "married_filing_jointly":
+        capped_sli = min(sli, 2_500)
+        filing_status = profile.personal_info.filing_status
+        if sli > capped_sli:
+            warnings.append(f"Student loan interest deduction is capped at ${capped_sli:,.0f} for 2025.")
+
+        if filing_status == "married_filing_separately":
+            corrections["student_loan_interest"] = 0
+            warnings.append("Student loan interest is not deductible when married filing separately.")
+            return {"corrections": corrections, "warnings": warnings}
+        if filing_status == "married_filing_jointly":
             phase_start, phase_end = 170_000, 200_000
         else:
             phase_start, phase_end = 85_000, 100_000
@@ -28,16 +35,14 @@ def apply_adjustment_phaseouts(profile: TaxProfile, agi: float) -> dict:
                 f"because your AGI (${agi:,.0f}) exceeds ${phase_end:,}."
             )
         elif agi > phase_start:
-            # Partial phaseout
             ratio = (agi - phase_start) / (phase_end - phase_start)
-            allowed = sli * (1 - ratio)
+            allowed = capped_sli * (1 - ratio)
             corrections["student_loan_interest"] = round(allowed, 2)
             warnings.append(
-                f"Student loan interest deduction reduced from ${sli:,.2f} to "
-                f"${allowed:,.2f} due to income phaseout."
+                f"Student loan interest deduction reduced from ${sli:,.2f} to ${allowed:,.2f} due to income phaseout."
             )
         else:
-            corrections["student_loan_interest"] = min(sli, 2_500)  # Cap at $2,500
+            corrections["student_loan_interest"] = capped_sli
 
     return {"corrections": corrections, "warnings": warnings}
 
@@ -47,8 +52,8 @@ def calculate_withholding_and_refund(profile: TaxProfile, pe_result: dict) -> di
 
     PolicyEngine doesn't track withholding — we compute it from W-2 data + estimated payments.
     """
-    federal_withholding = profile.payments.federal_withholding
-    state_withholding = profile.payments.state_withholding
+    federal_withholding = profile.payments.total_federal_withholding()
+    state_withholding = profile.payments.total_state_withholding()
     estimated_federal = profile.payments.estimated_federal_payments
     estimated_state = profile.payments.estimated_state_payments
 
@@ -85,6 +90,7 @@ def calculate_se_tax_detail(profile: TaxProfile) -> dict:
             "se_tax_base": 0,
             "ss_portion": 0,
             "medicare_portion": 0,
+            "additional_medicare": 0,
             "total_se_tax": 0,
             "se_tax_deduction": 0,
         }
@@ -92,24 +98,31 @@ def calculate_se_tax_detail(profile: TaxProfile) -> dict:
     # 92.35% of net SE income is subject to SE tax
     se_tax_base = net_se_income * 0.9235
 
-    # Social Security: 12.4% on first $168,600 (2025)
-    ss_wage_base = 168_600
-    existing_ss_wages = sum(w.ss_wages for w in profile.income.w2s)
+    # Social Security: 12.4% on the 2025 wage base of $176,100.
+    ss_wage_base = 176_100
+    existing_ss_wages = sum(w.ss_wages if w.ss_wages > 0 else w.wages for w in profile.income.w2s)
     ss_taxable = min(se_tax_base, max(0, ss_wage_base - existing_ss_wages))
     ss_portion = ss_taxable * 0.124
 
     # Medicare: 2.9% on all SE income (no cap)
     medicare_portion = se_tax_base * 0.029
 
-    # Additional Medicare: 0.9% on earnings over $200k (single) / $250k (MFJ)
-    threshold = 250_000 if profile.personal_info.filing_status == "married_filing_jointly" else 200_000
-    total_earnings = existing_ss_wages + se_tax_base
-    additional_medicare = max(0, (total_earnings - threshold) * 0.009)
+    # Additional Medicare: only the excess attributable to self-employment is
+    # included here; W-2 Additional Medicare Tax is handled through Form 8959.
+    thresholds = {
+        "married_filing_jointly": 250_000,
+        "married_filing_separately": 125_000,
+    }
+    threshold = thresholds.get(profile.personal_info.filing_status, 200_000)
+    existing_medicare_wages = sum(w.medicare_wages if w.medicare_wages > 0 else w.wages for w in profile.income.w2s)
+    excess_with_se = max(0, existing_medicare_wages + se_tax_base - threshold)
+    excess_from_wages = max(0, existing_medicare_wages - threshold)
+    additional_medicare = min(se_tax_base, excess_with_se - excess_from_wages) * 0.009
 
     total_se_tax = ss_portion + medicare_portion + additional_medicare
 
-    # Half of SE tax is deductible
-    se_tax_deduction = total_se_tax / 2
+    # Additional Medicare Tax is not part of the deductible SE-tax amount.
+    se_tax_deduction = (ss_portion + medicare_portion) / 2
 
     return {
         "net_se_income": net_se_income,
@@ -126,12 +139,14 @@ def calculate_schedule_c_detail(profile: TaxProfile) -> list[dict]:
     """Generate Schedule C detail for each self-employment activity."""
     details = []
     for se in profile.income.self_employment:
-        details.append({
-            "business_name": se.business_name,
-            "gross_income": se.gross_income,
-            "expenses": se.expenses,
-            "net_profit": se.net_income,
-        })
+        details.append(
+            {
+                "business_name": se.business_name,
+                "gross_income": se.gross_income,
+                "expenses": se.expenses,
+                "net_profit": se.net_income,
+            }
+        )
     return details
 
 

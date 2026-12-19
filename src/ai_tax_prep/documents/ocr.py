@@ -4,6 +4,10 @@ from pathlib import Path
 
 from PIL import Image
 
+from ai_tax_prep.config.settings import get_settings
+
+Image.MAX_IMAGE_PIXELS = 50_000_000
+
 
 def extract_text(file_path: str | Path) -> str | None:
     """Extract text from an image or PDF using Tesseract OCR.
@@ -11,6 +15,7 @@ def extract_text(file_path: str | Path) -> str | None:
     Returns the raw text string, or None if extraction fails.
     """
     file_path = Path(file_path)
+    settings = get_settings()
 
     if not file_path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -26,9 +31,11 @@ def extract_text(file_path: str | Path) -> str | None:
         )
 
     try:
-        if suffix in (".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".gif", ".webp"):
-            image = Image.open(file_path)
-            text = pytesseract.image_to_string(image)
+        if suffix in (".png", ".jpg", ".jpeg", ".webp"):
+            with Image.open(file_path) as image:
+                image.verify()
+            with Image.open(file_path) as image:
+                text = pytesseract.image_to_string(image)
             return text.strip() if text else None
 
         elif suffix == ".pdf":
@@ -36,7 +43,13 @@ def extract_text(file_path: str | Path) -> str | None:
             try:
                 from pdf2image import convert_from_path
 
-                images = convert_from_path(file_path)
+                images = convert_from_path(
+                    file_path,
+                    first_page=1,
+                    last_page=settings.max_pdf_pages,
+                    dpi=200,
+                    thread_count=1,
+                )
                 texts = []
                 for img in images:
                     page_text = pytesseract.image_to_string(img)
@@ -54,9 +67,7 @@ def extract_text(file_path: str | Path) -> str | None:
 
     except Exception as e:
         if "TesseractNotFoundError" in type(e).__name__ or "tesseract" in str(e).lower():
-            raise RuntimeError(
-                "Tesseract is not installed. Install with: brew install tesseract"
-            )
+            raise RuntimeError("Tesseract is not installed. Install with: brew install tesseract")
         raise
 
 

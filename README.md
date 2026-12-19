@@ -1,218 +1,223 @@
 # TaxSight
 
-Privacy-first AI tax preparation tool with BYOK (Bring Your Own Key) LLM support. Estimates your US federal and state taxes through a conversational interview, with document parsing and what-if scenario modeling.
+TaxSight is a local-first US tax organizer and estimator for tax year 2025. It combines a private
+graphical workspace, an optional conversational CLI, reviewed document extraction, a pinned local
+PolicyEngine calculation, and clearly labeled what-if scenarios.
 
-> **DISCLAIMER**: This tool provides tax estimates for informational purposes only. It is NOT professional tax advice and should NOT be used for official tax filing. Consult a qualified tax professional for your specific situation.
+> **Important:** TaxSight provides informational estimates. It does not prepare, sign, transmit,
+> or e-file a tax return, and it is not a substitute for a tax professional or filing software.
 
-## Features
+## What is new in 0.2
 
-- **Document-First Flow** - Upload all your W-2s, 1099s, 1098-E in one go and get your tax estimate in seconds
-- **Consolidated 1099 Support** - Automatically extracts all sections (1099-B, 1099-DIV, 1099-INT) from brokerage consolidated forms
-- **Smart Document Handling** - Auto-classifies documents, skips supplemental W-2s, cross-references for inconsistencies
-- **Accurate Tax Calculation** - Real 2025 federal tax brackets, qualified dividend rates (0%/15%/20%), NJ/NY/CA state brackets
-- **Income Phaseout Logic** - Student loan interest deduction phaseout, Roth IRA (code J) handling, prior-year 1099-R (code P) filtering
-- **What-If Scenarios** - Interactive: "What if I contribute $7,000 to an IRA?" with instant tax impact
-- **Detailed Breakdown** - Shows every step: income, adjustments, deductions, federal tax, state tax, withholding, refund/owed
-- **PDF Reports** - One-click PDF generation with full breakdown and disclaimers
-- **BYOK LLM** - Use Claude, OpenAI, Gemini, or Ollama (fully local/private)
-- **Privacy Conscious** - Data stored locally in SQLite. Honest about what goes to the AI provider.
-- **No Unnecessary PII** - Never asks for SSN, name, address, DOB. Only: filing status, state, age bracket (65+), dependents.
-- **Strict Guardrails** - Prompt injection detection, input validation, SSN blocking, disclaimers everywhere
+- A responsive local web interface with no account, telemetry, remote fonts, or analytics
+- One-command launch with `taxsight ui`
+- Local PolicyEngine calculation pinned to a reproducible version
+- Explicit supported, estimate-only, limited-fallback, and unavailable states
+- Document accept/correct/reject review before any extracted value changes a profile
+- Transient browser uploads; original file bytes are discarded after extraction
+- Duplicate-document detection and tax-year checks
+- Complete W-2 and non-W-2 withholding reconciliation
+- Calculation provenance: app, policy, schema, input hash, engine, and warnings
+- Typed, non-persistent what-if scenarios
+- Real database migrations, Python and frontend lockfiles, and automated release checks
 
-## Quick Start
+## Quick start
+
+TaxSight supports Python 3.11 through 3.13.
 
 ```bash
-# Clone and install
 git clone https://github.com/iamsaurabhsaha/TaxSight.git
 cd TaxSight
-python3.12 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[policyengine]"
 
-# Configure (copy and add your API key)
-cp .env.example .env
-# Edit .env: set TAX_PREP_LLM_PROVIDER and your API key
-
-# Test connection
-taxsight config test
-
-# Run it
-taxsight session create --name "my-taxes" --year 2025
-taxsight interview --name "my-taxes"
+# Opens the private interface at http://127.0.0.1:8765
+taxsight ui
 ```
 
-## How It Works
+The built interface is included in the package, so Node.js is not needed to run TaxSight. To start
+without opening a browser window, use `taxsight ui --no-open`.
 
-1. **Answer 3 questions**: Filing status, state, 65+?
-2. **Upload documents**: Paste all file paths at once — PDFs and images supported
-3. **Review extracted data**: Confirm what was parsed, fix anything wrong
-4. **2 more questions**: Dependents? Standard or itemized deduction?
-5. **Get your results**: Full breakdown with federal/state tax, refund/owed, effective rate
-6. **Optional**: Generate PDF report, explore what-if scenarios
+TaxSight starts in device-only mode. Manual entry and local tax calculation do not require an LLM.
+Document extraction and the conversational interview use local Ollama by default.
 
-### Example Session
+## The local workflow
 
-```
-$ taxsight interview --name "my-taxes"
+1. Create a return or explore the synthetic demo.
+2. Enter household and income details, or process tax documents.
+3. Accept, correct, or reject every extracted document record.
+4. Review the readiness and supported-scope messages.
+5. Create a local estimate and inspect the full calculation path.
+6. Explore temporary what-if scenarios without changing the saved profile.
 
-Welcome to TaxSight for TAX YEAR 2025!
-What's your filing status? Single
+The graphical interface includes a return dashboard, document inbox, editable profile, calculation
+breakdown, what-if lab, local JSON export, and confirmed deletion.
 
-Which state? NJ
-Are you 65 or older? no
+## Privacy model
 
-[paste all document paths]
-Processed 7 document(s) successfully.
+The safe defaults are deliberately strict:
 
-Does this look correct? yes
-Do you have any dependents? no
-Standard deduction or itemized? auto
+- The UI binds only to loopback (`127.0.0.1` by default).
+- Return data is stored in `~/.taxsight/tax_prep.db`.
+- Raw OCR text and full source paths are not stored by default.
+- Browser-uploaded file bytes are removed after extraction.
+- Extracted fields remain staged until explicit review.
+- Cloud LLMs, remote Ollama endpoints, and the PolicyEngine API are refused without explicit consent.
+- API keys are passed per request instead of being copied into process-global environment variables.
 
-╭──────── Tax Estimate Breakdown ────────╮
-│ INCOME                                 │
-│   Wages (W-2):        $211,259.19      │
-│   Interest:           $245.90          │
-│   Dividends:          $554.39          │
-│   Total Gross Income: $212,059.48      │
-│                                        │
-│ FEDERAL TAX                            │
-│   Income Tax:         $40,108.65       │
-│                                        │
-│ STATE TAX (NJ)                         │
-│   State Income Tax:   $10,602.97       │
-│                                        │
-│ RESULT                                 │
-│   Federal Owed:       $1,824.56        │
-│   State Refund:       $2,474.62        │
-│   >>> TOTAL REFUND: $650.06 <<<        │
-│   Effective Tax Rate: 23.9%            │
-╰────────────────────────────────────────╯
+The SQLite database is not application-level encrypted. Use device full-disk encryption and do not
+enter SSNs, tax IDs, addresses, or other unnecessary identifiers. Read the complete
+[privacy model](docs/PRIVACY.md) and [security policy](SECURITY.md) before using real return data.
 
-Would you like to generate a PDF report? yes
-Would you like to explore what-if scenarios? yes
-  ira_contribution=7000 → Tax savings: $1,680
-```
+## Calculation modes
 
-## Configuration
+### Local PolicyEngine — recommended
 
-Edit `.env` with your preferred provider:
+Install the optional local engine:
 
 ```bash
-# LLM Provider: "anthropic", "openai", "gemini", "ollama"
-TAX_PREP_LLM_PROVIDER=anthropic
-
-# API Keys (only the one for your chosen provider is needed)
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-GEMINI_API_KEY=AI...
-
-# For Ollama (fully local, no cloud)
-# TAX_PREP_LLM_PROVIDER=ollama
-# TAX_PREP_MODEL=ollama/gemma3:12b
-# OLLAMA_BASE_URL=http://localhost:11434
+pip install -e ".[policyengine]"
 ```
 
-## All Commands
+This keeps calculation inputs on the device. The release pins the exact `policyengine-us` version,
+and every saved result records its provenance.
+
+### Limited fallback
+
+If PolicyEngine is missing or disabled, TaxSight may produce a visibly labeled limited estimate for
+a small supported subset. The fallback is not filing-ready, supports only selected states, and omits
+several credits, eligibility rules, and 2025 Schedule 1-A deductions. It fails closed when it cannot
+produce a responsible estimate.
+
+### External PolicyEngine API
+
+External calculation is opt-in and sends the tax inputs needed for calculation to PolicyEngine.
+Enable it only after reviewing the privacy model:
+
+```dotenv
+TAX_PREP_PE_MODE=api
+TAX_PREP_ALLOW_EXTERNAL_SERVICES=true
+```
+
+## Local document extraction
+
+For document extraction without sending document content to a cloud provider, run Ollama locally and
+keep the default provider:
+
+```dotenv
+TAX_PREP_LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+```
+
+Optional OCR support requires Tesseract on the operating system and the Python OCR extra:
 
 ```bash
-# Session management
-taxsight session create --name "2025-taxes" --year 2025
+pip install -e ".[ocr,policyengine]"
+```
+
+Supported extraction schemas currently include W-2, 1099-NEC, 1099-INT, 1099-DIV, 1099-B, 1099-R,
+1098-E, and consolidated 1099 records. Every result is staged for review even when confidence is high.
+
+## Supported scope
+
+Version 0.2 supports **tax year 2025 only**. The strongest path is a US resident return with a known
+age, filing status, state, W-2 income, ordinary interest/dividends, payments, and common deductions.
+
+Married returns, dependents, self-employment, rental income, retirement basis, miscellaneous income,
+unconfirmed capital-gain holding periods, combined SALT inputs, and other complex facts are labeled
+estimate-only. Foreign/nonresident returns, multi-state allocation, K-1s, estates and trusts,
+cryptocurrency lot imports, and direct e-filing are outside the current scope.
+
+See [the supported-scope matrix](docs/SUPPORTED_SCOPE.md) for the authoritative list.
+
+## CLI
+
+The existing terminal workflow remains available:
+
+```bash
+# Local interface
+taxsight ui
+taxsight ui --no-open
+
+# Returns
+taxsight session create --name "2025 taxes" --year 2025
 taxsight session list
-taxsight session delete --name "2025-taxes"
+taxsight interview --name "2025 taxes"
+
+# Reviewed documents
+taxsight docs upload w2.png --session "2025 taxes"
+taxsight docs list --session "2025 taxes"
+taxsight docs review --session "2025 taxes"
+taxsight docs check --session "2025 taxes"
+
+# Estimates and reports
+taxsight calculate --name "2025 taxes"
+taxsight what-if --name "2025 taxes" --scenario "ira_contribution=7000"
+taxsight report --name "2025 taxes" --output reports/taxsight.pdf
 
 # Configuration
 taxsight config show
 taxsight config test
-
-# Interview (interactive)
-taxsight interview --name "2025-taxes"
-
-# Direct calculation (if profile already populated)
-taxsight calculate --name "2025-taxes"
-
-# What-if scenarios
-taxsight what-if --name "2025-taxes" --scenario "ira_contribution=7000"
-
-# PDF report
-taxsight report --name "2025-taxes"
-taxsight report --name "2025-taxes" --output my_report.pdf
-
-# Document management
-taxsight docs upload w2.png --session "2025-taxes"
-taxsight docs list --session "2025-taxes"
-taxsight docs check --session "2025-taxes"
-
-# Debug mode
-taxsight --verbose interview --name "2025-taxes"
-taxsight --debug calculate --name "2025-taxes"
 ```
 
-## Supported Documents
+## Configuration
 
-| Document | What's Extracted |
-|---|---|
-| **W-2** | Wages, federal/state withholding, SS/Medicare taxes |
-| **1099-NEC** | Nonemployee compensation |
-| **1099-INT** | Interest income |
-| **1099-DIV** | Ordinary and qualified dividends |
-| **1099-B** | Proceeds, cost basis, gain/loss |
-| **1099-R** | Retirement distributions (handles Roth code J, prior year code P) |
-| **1098-E** | Student loan interest |
-| **Consolidated 1099** | Auto-extracts all sections from brokerage statements |
+Copy `.env.example` to `.env`. The most important settings are:
 
-## Tax Logic
+| Setting | Default | Purpose |
+|---|---:|---|
+| `TAX_PREP_LLM_PROVIDER` | `ollama` | Document/interview model provider |
+| `TAX_PREP_PE_MODE` | `local` | `local`, `api`, or `disabled` calculation |
+| `TAX_PREP_ALLOW_EXTERNAL_SERVICES` | `false` | Required consent gate for all remote services |
+| `TAX_PREP_DB_PATH` | `~/.taxsight/tax_prep.db` | Local SQLite database |
+| `TAX_PREP_UI_HOST` | `127.0.0.1` | Loopback-only interface binding |
+| `TAX_PREP_UI_PORT` | `8765` | Local interface port |
+| `TAX_PREP_STORE_RAW_OCR_TEXT` | `false` | Sensitive raw OCR retention |
+| `TAX_PREP_STORE_DOCUMENT_PATHS` | `false` | Full source-path retention |
 
-- **2025 federal brackets** for Single, MFJ, MFS, HOH
-- **Qualified dividends** taxed at 0%/15%/20% preferential rates
-- **Student loan interest phaseout** at $85K-$100K (single) / $170K-$200K (MFJ)
-- **Roth IRA (code J)** treated as $0 taxable (return of contributions)
-- **Supplemental W-2s** auto-detected and skipped
-- **Real state brackets** for NJ, NY, CA (others at estimated rates)
-- **Self-employment tax** with SS wage base, Medicare, additional Medicare
-- **Child Tax Credit** with age < 17 check
-
-## Architecture
-
-```
-src/ai_tax_prep/
-  cli/           # Typer CLI commands (interview, calculate, report, docs)
-  core/          # Interview engine (state machine), tax profile, sessions
-  llm/           # LiteLLM client, prompts, guardrails, context management
-  documents/     # PDF text extraction, LLM vision, consolidated 1099 parser
-  tax/           # Deterministic tax engine, deduction finder, what-if
-  export/        # PDF report generation with fpdf2
-  db/            # SQLAlchemy models (6 tables), SQLite
-  config/        # BYOK settings management
-```
-
-## Tech Stack
-
-| Component | Technology |
-|---|---|
-| Language | Python 3.11+ |
-| CLI | Typer + Rich |
-| LLM | LiteLLM (Claude, OpenAI, Gemini, Ollama) |
-| Tax Engine | Built-in deterministic calculator (2025 brackets) |
-| PDF Parsing | PyMuPDF |
-| Database | SQLite + SQLAlchemy |
-| OCR | Tesseract (optional) |
-| PDF Export | fpdf2 |
-| Tests | pytest (83 unit + 116 UAT scenarios) |
+Cloud provider keys are needed only when that provider is explicitly selected.
 
 ## Development
 
+The repository uses `uv.lock` and `frontend/package-lock.json` for reproducible development.
+
 ```bash
-pip install -e ".[dev]"
-pytest                    # Run unit tests
-ruff check src/ tests/    # Lint
+# Python
+uv sync --frozen --extra dev --extra policyengine
+uv run ruff format --check src tests
+uv run ruff check src tests
+uv run pytest --cov=ai_tax_prep
+
+# Frontend
+cd frontend
+npm ci
+npm test
+npm run build
+```
+
+The production frontend is written to `src/ai_tax_prep/web/static` before the wheel is built. CI tests
+Python 3.11–3.13, the frontend, database upgrades, the wheel, and the installed CLI.
+
+## Architecture
+
+```text
+frontend/                  React + TypeScript local interface
+src/ai_tax_prep/
+  web/                     Loopback-only FastAPI adapter and packaged assets
+  core/                    Profile, sessions, interview state machine
+  documents/               OCR, extraction, duplicate detection, review workflow
+  tax/                     Capability checks, PolicyEngine adapter, limited fallback
+  db/                      SQLite models, repositories, Alembic migrations
+  export/                  Unicode-safe PDF report generation
+  llm/                     Local/cloud client, prompts, and guardrails
+  cli/                     Terminal interface
 ```
 
 ## License
 
-AGPL-3.0 - See [LICENSE](LICENSE) for details.
+AGPL-3.0-or-later. See [LICENSE](LICENSE).
 
-Free to use, modify, and distribute. If you host this as a web service, you must share your source code.
-
-## Feedback
-
-For feedback or questions: [linkedin.com/in/iamsaurabhsaha](https://www.linkedin.com/in/iamsaurabhsaha/)
+If TaxSight is offered as a network service, the AGPL source-availability requirements apply. A
+hosted edition would also require a separate authentication, tenant-isolation, encryption, retention,
+rate-limiting, monitoring, and security-review architecture.

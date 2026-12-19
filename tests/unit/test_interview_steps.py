@@ -1,6 +1,5 @@
 """Tests for interview step definitions and routing."""
 
-
 from ai_tax_prep.core.interview_steps import (
     STEPS,
     get_all_steps,

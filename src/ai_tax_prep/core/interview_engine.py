@@ -1,7 +1,10 @@
 """Interview engine — state machine orchestrator that drives the conversational flow."""
 
-import json
+import math
+import re
+from pathlib import Path
 
+from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.interview_steps import (
     InterviewStep,
     get_next_step,
@@ -20,7 +23,11 @@ from ai_tax_prep.core.tax_profile import (
     W2Income,
 )
 from ai_tax_prep.db.database import get_session_factory, init_db
-from ai_tax_prep.db.repository import ChatRepository, SessionRepository, TaxProfileRepository
+from ai_tax_prep.db.repository import (
+    ChatRepository,
+    SessionRepository,
+    TaxProfileRepository,
+)
 from ai_tax_prep.llm.client import LLMClient
 from ai_tax_prep.llm.guardrails import (
     check_prompt_injection,
@@ -32,6 +39,103 @@ from ai_tax_prep.llm.prompts import (
     build_messages,
     get_step_prompt,
 )
+
+_FILING_STATUSES = {
+    "single",
+    "married_filing_jointly",
+    "married_filing_separately",
+    "head_of_household",
+    "qualifying_surviving_spouse",
+}
+_INCOME_TYPE_ORDER = [
+    "w2",
+    "self_employment",
+    "interest",
+    "dividends",
+    "capital_gains",
+    "retirement",
+    "rental",
+    "other",
+]
+
+
+def _safe_number(value: object) -> float | None:
+    """Parse a finite currency-like value without treating booleans as numbers."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    if not isinstance(value, str):
+        return None
+
+    normalized = value.strip()
+    if not normalized:
+        return None
+    negative = normalized.startswith("(") and normalized.endswith(")")
+    if negative:
+        normalized = normalized[1:-1]
+    normalized = normalized.replace("$", "").replace(",", "").strip()
+    try:
+        number = float(normalized)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return -number if negative else number
+
+
+def _safe_int(value: object) -> int | None:
+    number = _safe_number(value)
+    if number is None or not number.is_integer():
+        return None
+    return int(number)
+
+
+def _safe_bool(value: object) -> bool | None:
+    """Parse explicit booleans and return None for ambiguous values."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "yes", "y", "1"}:
+            return True
+        if normalized in {"false", "no", "n", "0"}:
+            return False
+    return None
+
+
+def _normalize_filing_status(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = re.sub(r"[^a-z]+", "_", value.strip().lower()).strip("_")
+    aliases = {
+        "mfj": "married_filing_jointly",
+        "mfs": "married_filing_separately",
+        "hoh": "head_of_household",
+        "qualifying_widow_er": "qualifying_surviving_spouse",
+        "surviving_spouse": "qualifying_surviving_spouse",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in _FILING_STATUSES else None
+
+
+def _redact_tax_identifiers(text: str) -> str:
+    """Redact obvious full SSNs/EINs/TINs before storage or model context."""
+    # SSN-like 3-2-4 values, including spaces or no separators.
+    text = re.sub(
+        r"(?<!\d)\d{3}[ -]?\d{2}[ -]?\d{4}(?!\d)",
+        "[REDACTED TAX ID]",
+        text,
+    )
+    # EIN-like 2-7 values. The SSN pattern runs first to avoid partial matches.
+    return re.sub(
+        r"(?<!\d)\d{2}[ -]\d{7}(?!\d)",
+        "[REDACTED TAX ID]",
+        text,
+    )
 
 
 class InterviewEngine:
@@ -68,8 +172,8 @@ class InterviewEngine:
             else:
                 self.profile = TaxProfile(tax_year=self.tax_year)
 
-            # Track income types the user says they have (for routing)
-            self._pending_income_types: set[str] = set()
+            # Keep the transient set in sync with the persisted, ordered source list.
+            self._pending_income_types: set[str] = set(self.profile.interview_state.selected_income_types)
         finally:
             db.close()
 
@@ -88,12 +192,13 @@ class InterviewEngine:
         try:
             repo = ChatRepository(db)
             messages = repo.get_messages(self.session_id)
-            return [{"role": m.role, "content": m.content} for m in messages[-20:]]
+            return [{"role": m.role, "content": _redact_tax_identifiers(m.content)} for m in messages[-20:]]
         finally:
             db.close()
 
     def _save_message(self, role: str, content: str, step_id: str | None = None):
         """Persist a chat message."""
+        content = _redact_tax_identifiers(content)
         db = self._get_db()
         try:
             repo = ChatRepository(db)
@@ -134,8 +239,6 @@ class InterviewEngine:
 
     def _build_prompt_kwargs(self) -> dict:
         """Build template variables for step prompts."""
-        summary = self.profile.summary()
-        from ai_tax_prep.config.settings import get_settings
         settings = get_settings()
         provider = settings.llm_provider
         if provider == "ollama":
@@ -168,49 +271,65 @@ class InterviewEngine:
         if p.income.w2s:
             lines.append(f"\nW-2 Income ({len(p.income.w2s)} form(s)):")
             for w in p.income.w2s:
-                lines.append(f"  - {w.employer_name}: wages ${w.wages:,.2f}, federal withheld ${w.federal_withholding:,.2f}, state ({w.state}) withheld ${w.state_withholding:,.2f}")
+                lines.append(
+                    f"  - {w.employer_name}: wages ${w.wages:,.2f}, federal "
+                    f"withheld ${w.federal_withholding:,.2f}, state ({w.state}) "
+                    f"withheld ${w.state_withholding:,.2f}"
+                )
 
         if p.income.self_employment:
             lines.append(f"\nSelf-Employment ({len(p.income.self_employment)} business(es)):")
             for s in p.income.self_employment:
-                lines.append(f"  - {s.business_name}: gross ${s.gross_income:,.2f}, expenses ${s.expenses:,.2f}, net ${s.net_income:,.2f}")
+                lines.append(
+                    f"  - {s.business_name}: gross ${s.gross_income:,.2f}, "
+                    f"expenses ${s.expenses:,.2f}, net ${s.net_income:,.2f}"
+                )
 
         if p.income.interest:
-            lines.append(f"\nInterest Income:")
+            lines.append("\nInterest Income:")
             for i in p.income.interest:
                 lines.append(f"  - {i.payer_name}: ${i.amount:,.2f}")
 
         if p.income.dividends:
-            lines.append(f"\nDividend Income:")
+            lines.append("\nDividend Income:")
             for d in p.income.dividends:
-                lines.append(f"  - {d.payer_name}: ordinary ${d.ordinary_dividends:,.2f}, qualified ${d.qualified_dividends:,.2f}")
+                lines.append(
+                    f"  - {d.payer_name}: ordinary ${d.ordinary_dividends:,.2f}, "
+                    f"qualified ${d.qualified_dividends:,.2f}"
+                )
 
         if p.income.capital_gains:
-            lines.append(f"\nCapital Gains/Losses:")
+            lines.append("\nCapital Gains/Losses:")
             for c in p.income.capital_gains:
-                lines.append(f"  - {c.description}: proceeds ${c.proceeds:,.2f}, basis ${c.cost_basis:,.2f}, gain/loss ${c.gain_loss:,.2f}")
+                lines.append(
+                    f"  - {c.description}: proceeds ${c.proceeds:,.2f}, "
+                    f"basis ${c.cost_basis:,.2f}, gain/loss ${c.gain_loss:,.2f}"
+                )
 
         if p.income.retirement:
-            lines.append(f"\nRetirement Income:")
+            lines.append("\nRetirement Income:")
             for r in p.income.retirement:
                 lines.append(f"  - {r.source}: gross ${r.gross_distribution:,.2f}, taxable ${r.taxable_amount:,.2f}")
 
         if p.income.rental:
-            lines.append(f"\nRental Income:")
+            lines.append("\nRental Income:")
             for r in p.income.rental:
                 lines.append(f"  - {r.property_description}: gross ${r.gross_rent:,.2f}, expenses ${r.expenses:,.2f}")
 
         # Adjustments
         adj = p.adjustments
         adj_items = []
-        if adj.student_loan_interest: adj_items.append(f"Student loan interest: ${adj.student_loan_interest:,.2f}")
-        if adj.hsa_contributions: adj_items.append(f"HSA: ${adj.hsa_contributions:,.2f}")
-        if adj.ira_contributions: adj_items.append(f"IRA: ${adj.ira_contributions:,.2f}")
+        if adj.student_loan_interest:
+            adj_items.append(f"Student loan interest: ${adj.student_loan_interest:,.2f}")
+        if adj.hsa_contributions:
+            adj_items.append(f"HSA: ${adj.hsa_contributions:,.2f}")
+        if adj.ira_contributions:
+            adj_items.append(f"IRA: ${adj.ira_contributions:,.2f}")
         if adj_items:
             lines.append(f"\nAdjustments: {', '.join(adj_items)}")
 
         # Totals
-        lines.append(f"\nTOTALS:")
+        lines.append("\nTOTALS:")
         lines.append(f"  Total wages: ${p.income.total_wages():,.2f}")
         lines.append(f"  Total federal withholding: ${p.income.total_federal_withholding():,.2f}")
         lines.append(f"  Total state withholding: ${p.income.total_state_withholding():,.2f}")
@@ -221,12 +340,14 @@ class InterviewEngine:
         """Get a summary of uploaded documents and extracted data, excluding skipped ones."""
         try:
             from ai_tax_prep.documents.parser import DocumentParser, _safe_float
+
             parser = DocumentParser(self.session_id, self.llm)
             docs = parser.get_documents()
             if not docs:
                 return "No documents uploaded yet."
             lines = []
             from ai_tax_prep.documents.schemas import DOC_TYPE_NAMES
+
             for doc in docs:
                 data = doc.get("extracted_data", {})
                 conf = doc.get("confidence", 0)
@@ -240,7 +361,8 @@ class InterviewEngine:
                         # Check if another W-2 from same employer exists
                         employer = data.get("employer_name", "").upper().strip()
                         other_w2s = [
-                            d for d in docs
+                            d
+                            for d in docs
                             if d.get("doc_type") == "w2"
                             and d is not doc
                             and d.get("extracted_data", {}).get("employer_name", "").upper().strip() == employer
@@ -262,8 +384,12 @@ class InterviewEngine:
             return "No documents uploaded yet."
 
     def upload_document(self, file_path: str) -> dict:
-        """Upload and parse a document during the interview."""
-        from pathlib import Path
+        """Parse and stage a document without mutating the taxpayer profile.
+
+        Extracted values are untrusted until the user explicitly reviews and
+        accepts them through a document review action.
+        """
+
         from ai_tax_prep.documents.parser import DocumentParser
 
         path = Path(file_path).expanduser()
@@ -274,24 +400,17 @@ class InterviewEngine:
             parser = DocumentParser(self.session_id, self.llm)
             result = parser.parse_document(path)
 
-            # Auto-apply to profile — track if it was actually applied
-            skipped = False
-            if result.get("extracted_data"):
-                profile_before = self.profile.to_json()
-                self.profile = parser.apply_to_profile(
-                    result["extracted_data"], result["doc_type"], self.profile
-                )
-                skipped = self.profile.to_json() == profile_before
-                if not skipped:
-                    self._save_profile()
-
             return {
                 "success": True,
-                "skipped": skipped,
+                "skipped": False,
+                "applied": False,
+                "review_required": True,
                 "doc_type": result["doc_type"],
                 "extracted_data": result["extracted_data"],
                 "confidence": result["confidence"],
-                "needs_review": result["needs_review"],
+                "needs_review": True,
+                "extraction_needs_review": result["needs_review"],
+                "message": "Document parsed and staged. Review and accept its fields before calculation.",
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -409,9 +528,17 @@ class InterviewEngine:
                 "warnings": [],
             }
 
-        display_text = sanitize_llm_output(result.get("display_text", ""))
-        extracted_data = result.get("extracted_data", {})
-        needs_clarification = result.get("needs_clarification", False)
+        if not isinstance(result, dict):
+            return {
+                "response": "I couldn't safely read that response. Please try again.",
+                "action": "continue",
+                "next_step": None,
+                "warnings": ["No profile data was changed."],
+            }
+
+        display_text = sanitize_llm_output(str(result.get("display_text", "")))
+        extracted_data = result.get("extracted_data") or {}
+        needs_clarification = _safe_bool(result.get("needs_clarification")) is True
 
         # Save assistant response
         self._save_message("assistant", display_text)
@@ -425,9 +552,53 @@ class InterviewEngine:
                 "warnings": [],
             }
 
-        # Apply extracted data to profile
-        if extracted_data:
-            self._apply_extracted_data(step.id, extracted_data)
+        if not isinstance(extracted_data, dict):
+            return {
+                "response": display_text or "I couldn't safely read those details. Please try again.",
+                "action": "continue",
+                "next_step": None,
+                "warnings": ["No profile data was changed."],
+            }
+
+        additional_income = None
+        selected_income_types: list[str] | None = None
+        if step.id == "income_gaps":
+            additional_income = _safe_bool(extracted_data.get("has_additional_income"))
+            if additional_income is None and extracted_data.get("income_types"):
+                additional_income = True
+            if additional_income is True:
+                selected_income_types = self._process_income_types(extracted_data)
+                if not selected_income_types:
+                    return {
+                        "response": display_text or "What type of additional income did you receive?",
+                        "action": "continue",
+                        "next_step": None,
+                        "warnings": ["Additional income was not saved because its type was unclear."],
+                    }
+            elif additional_income is False:
+                self._set_pending_income_types([])
+
+        # Parse and validate the full step before persisting any profile mutation.
+        if extracted_data and not self._apply_extracted_data(step.id, extracted_data):
+            return {
+                "response": display_text or "Some details were missing or invalid. Please try again.",
+                "action": "continue",
+                "next_step": None,
+                "warnings": ["No incomplete record was added to your profile."],
+            }
+
+        if step.id == "income_sources":
+            selected_income_types = self._process_income_types(extracted_data)
+
+        if step.id in {"welcome", "filing_status"} and not self.profile.personal_info.filing_status:
+            return {
+                "response": display_text or "Please choose a valid filing status.",
+                "action": "continue",
+                "next_step": None,
+                "warnings": ["Filing status is required before continuing."],
+            }
+
+        if extracted_data or step.id == "income_gaps":
             self._save_profile()
 
         # Determine next step
@@ -435,13 +606,25 @@ class InterviewEngine:
 
         # Handle special routing for income sources
         if step.id == "income_sources" and extracted_data:
-            self._process_income_types(extracted_data)
             next_step_id = self._route_first_income_type()
+
+        if step.id == "income_gaps":
+            if additional_income is True and selected_income_types:
+                next_step_id = self._route_first_income_type()
+            elif additional_income is False:
+                next_step_id = "adjustments"
 
         # Handle W-2 "more" routing
         if step.id == "w2_more" and extracted_data:
-            has_more = extracted_data.get("has_more_w2", False)
-            if has_more:
+            has_more = _safe_bool(extracted_data.get("has_more_w2"))
+            if has_more is None:
+                return {
+                    "response": display_text or "Do you have another W-2? Please answer yes or no.",
+                    "action": "continue",
+                    "next_step": None,
+                    "warnings": ["The additional W-2 answer was unclear."],
+                }
+            if has_more is True:
                 next_step_id = "w2_income"
             else:
                 next_step_id = self._route_next_income_after("w2")
@@ -480,197 +663,361 @@ class InterviewEngine:
             "warnings": [],
         }
 
-    def _apply_extracted_data(self, step_id: str, data: dict):
-        """Apply extracted data to the tax profile based on the current step."""
+    def _apply_extracted_data(self, step_id: str, data: dict) -> bool:
+        """Validate and atomically apply one step's extracted data."""
         if not data:
-            return
+            return True
 
-        if step_id == "filing_status":
-            status = data.get("filing_status", "")
-            if status:
-                self.profile.personal_info.filing_status = status.lower().strip()
+        if step_id in {"welcome", "filing_status"}:
+            status = _normalize_filing_status(data.get("filing_status"))
+            if status is None:
+                return False
+            self.profile.personal_info.filing_status = status
 
         elif step_id == "personal_info":
-            if data.get("state_of_residence"):
-                self.profile.personal_info.state_of_residence = data["state_of_residence"].upper().strip()
-            if data.get("is_65_or_older") is not None:
-                is_65 = data["is_65_or_older"]
-                if isinstance(is_65, str):
-                    is_65 = is_65.lower() in ("true", "yes", "y")
-                self.profile.personal_info.age = 66 if is_65 else 35
+            state_value = data.get("state_of_residence")
+            is_65 = _safe_bool(data.get("is_65_or_older"))
+            if not isinstance(state_value, str) or not state_value.strip() or is_65 is None:
+                return False
+            self.profile.personal_info.state_of_residence = state_value.upper().strip()
+            self.profile.personal_info.age = 66 if is_65 else 35
 
         elif step_id == "dependents":
-            dependents = data.get("dependents", [])
-            if isinstance(dependents, list):
-                for dep in dependents:
-                    if isinstance(dep, dict):
-                        self.profile.personal_info.dependents.append(
-                            Dependent(
-                                name=dep.get("name", ""),
-                                relationship=dep.get("relationship", ""),
-                                age=int(dep.get("age", 0)),
-                            )
-                        )
+            raw_dependents = data.get("dependents", [])
+            if not isinstance(raw_dependents, list):
+                return False
+            parsed_dependents = []
+            for dep in raw_dependents:
+                if not isinstance(dep, dict):
+                    return False
+                age = _safe_int(dep.get("age"))
+                if age is None or not 0 <= age <= 125:
+                    return False
+                parsed_dependents.append(
+                    Dependent(
+                        name=str(dep.get("name") or ""),
+                        relationship=str(dep.get("relationship") or ""),
+                        age=age,
+                    )
+                )
+            self.profile.personal_info.dependents.extend(parsed_dependents)
 
         elif step_id == "w2_income":
+            employer = data.get("employer_name")
+            wages = _safe_number(data.get("wages"))
+            federal_withholding = _safe_number(data.get("federal_withholding"))
+            optional_amounts = {
+                key: _safe_number(data.get(key, 0))
+                for key in (
+                    "ss_wages",
+                    "ss_tax",
+                    "medicare_wages",
+                    "medicare_tax",
+                    "state_wages",
+                    "state_withholding",
+                )
+            }
+            if (
+                not isinstance(employer, str)
+                or not employer.strip()
+                or wages is None
+                or federal_withholding is None
+                or wages < 0
+                or federal_withholding < 0
+                or any(value is None or value < 0 for value in optional_amounts.values())
+            ):
+                return False
             w2 = W2Income(
-                employer_name=data.get("employer_name", ""),
-                wages=float(data.get("wages", 0)),
-                federal_withholding=float(data.get("federal_withholding", 0)),
-                state=data.get("state", ""),
-                state_wages=float(data.get("state_wages", 0)),
-                state_withholding=float(data.get("state_withholding", 0)),
+                employer_name=employer.strip(),
+                wages=wages,
+                federal_withholding=federal_withholding,
+                ss_wages=optional_amounts["ss_wages"],
+                ss_tax=optional_amounts["ss_tax"],
+                medicare_wages=optional_amounts["medicare_wages"],
+                medicare_tax=optional_amounts["medicare_tax"],
+                state=str(data.get("state") or "").upper().strip(),
+                state_wages=optional_amounts["state_wages"],
+                state_withholding=optional_amounts["state_withholding"],
             )
             self.profile.income.w2s.append(w2)
-            # Update payments
             self.profile.payments.federal_withholding = self.profile.income.total_federal_withholding()
             self.profile.payments.state_withholding = self.profile.income.total_state_withholding()
 
         elif step_id == "self_employment_income":
-            se = SelfEmploymentIncome(
-                business_name=data.get("business_name", ""),
-                gross_income=float(data.get("gross_income", 0)),
-                expenses=float(data.get("expenses", 0)),
+            business_name = data.get("business_name")
+            gross_income = _safe_number(data.get("gross_income"))
+            expenses = _safe_number(data.get("expenses"))
+            if (
+                not isinstance(business_name, str)
+                or not business_name.strip()
+                or gross_income is None
+                or expenses is None
+                or gross_income < 0
+                or expenses < 0
+            ):
+                return False
+            self.profile.income.self_employment.append(
+                SelfEmploymentIncome(
+                    business_name=business_name.strip(),
+                    gross_income=gross_income,
+                    expenses=expenses,
+                )
             )
-            self.profile.income.self_employment.append(se)
 
         elif step_id == "interest_income":
-            interest = InterestIncome(
-                payer_name=data.get("payer_name", ""),
-                amount=float(data.get("amount", 0)),
-                is_tax_exempt=bool(data.get("is_tax_exempt", False)),
+            payer_name = data.get("payer_name")
+            amount = _safe_number(data.get("amount"))
+            is_tax_exempt = _safe_bool(data.get("is_tax_exempt", False))
+            if (
+                not isinstance(payer_name, str)
+                or not payer_name.strip()
+                or amount is None
+                or amount < 0
+                or is_tax_exempt is None
+            ):
+                return False
+            self.profile.income.interest.append(
+                InterestIncome(
+                    payer_name=payer_name.strip(),
+                    amount=amount,
+                    is_tax_exempt=is_tax_exempt,
+                )
             )
-            self.profile.income.interest.append(interest)
 
         elif step_id == "dividend_income":
-            div = DividendIncome(
-                payer_name=data.get("payer_name", ""),
-                ordinary_dividends=float(data.get("ordinary_dividends", 0)),
-                qualified_dividends=float(data.get("qualified_dividends", 0)),
+            payer_name = data.get("payer_name")
+            ordinary = _safe_number(data.get("ordinary_dividends"))
+            qualified = _safe_number(data.get("qualified_dividends"))
+            if (
+                not isinstance(payer_name, str)
+                or not payer_name.strip()
+                or ordinary is None
+                or qualified is None
+                or ordinary < 0
+                or qualified < 0
+                or qualified > ordinary
+            ):
+                return False
+            self.profile.income.dividends.append(
+                DividendIncome(
+                    payer_name=payer_name.strip(),
+                    ordinary_dividends=ordinary,
+                    qualified_dividends=qualified,
+                )
             )
-            self.profile.income.dividends.append(div)
 
         elif step_id == "capital_gains_income":
-            cg = CapitalGain(
-                description=data.get("description", ""),
-                proceeds=float(data.get("proceeds", 0)),
-                cost_basis=float(data.get("cost_basis", 0)),
-                is_long_term=bool(data.get("is_long_term", False)),
+            description = data.get("description")
+            proceeds = _safe_number(data.get("proceeds"))
+            cost_basis = _safe_number(data.get("cost_basis"))
+            is_long_term = _safe_bool(data.get("is_long_term"))
+            if (
+                not isinstance(description, str)
+                or not description.strip()
+                or proceeds is None
+                or cost_basis is None
+                or proceeds < 0
+                or cost_basis < 0
+                or is_long_term is None
+            ):
+                return False
+            self.profile.income.capital_gains.append(
+                CapitalGain(
+                    description=description.strip(),
+                    proceeds=proceeds,
+                    cost_basis=cost_basis,
+                    is_long_term=is_long_term,
+                    holding_period_determined=True,
+                )
             )
-            self.profile.income.capital_gains.append(cg)
 
         elif step_id == "retirement_income":
-            ret = RetirementIncome(
-                source=data.get("source", ""),
-                gross_distribution=float(data.get("gross_distribution", 0)),
-                taxable_amount=float(data.get("taxable_amount", 0)),
+            source = data.get("source")
+            gross = _safe_number(data.get("gross_distribution"))
+            taxable = _safe_number(data.get("taxable_amount"))
+            if (
+                not isinstance(source, str)
+                or not source.strip()
+                or gross is None
+                or taxable is None
+                or gross < 0
+                or taxable < 0
+                or taxable > gross
+            ):
+                return False
+            self.profile.income.retirement.append(
+                RetirementIncome(source=source.strip(), gross_distribution=gross, taxable_amount=taxable)
             )
-            self.profile.income.retirement.append(ret)
 
         elif step_id == "rental_income":
-            rental = RentalIncome(
-                property_description=data.get("property_description", ""),
-                gross_rent=float(data.get("gross_rent", 0)),
-                expenses=float(data.get("expenses", 0)),
+            description = data.get("property_description")
+            gross_rent = _safe_number(data.get("gross_rent"))
+            expenses = _safe_number(data.get("expenses"))
+            if (
+                not isinstance(description, str)
+                or not description.strip()
+                or gross_rent is None
+                or expenses is None
+                or gross_rent < 0
+                or expenses < 0
+            ):
+                return False
+            self.profile.income.rental.append(
+                RentalIncome(
+                    property_description=description.strip(),
+                    gross_rent=gross_rent,
+                    expenses=expenses,
+                )
             )
-            self.profile.income.rental.append(rental)
 
         elif step_id == "other_income":
-            amount = data.get("amount", 0)
-            desc = data.get("description", "")
-            if amount:
-                self.profile.income.other_income = float(amount)
-                self.profile.income.other_income_description = desc
+            raw_amount = data.get("amount", data.get("other_income"))
+            if raw_amount is None:
+                return True
+            amount = _safe_number(raw_amount)
+            if amount is None:
+                return False
+            self.profile.income.other_income = amount
+            self.profile.income.other_income_description = str(
+                data.get("description", data.get("other_income_description", "")) or ""
+            )
 
         elif step_id == "adjustments":
-            adj = self.profile.adjustments
-            if data.get("hsa_contributions"):
-                adj.hsa_contributions = float(data["hsa_contributions"])
-            if data.get("ira_contributions"):
-                adj.ira_contributions = float(data["ira_contributions"])
-            if data.get("student_loan_interest"):
-                adj.student_loan_interest = float(data["student_loan_interest"])
-            if data.get("educator_expenses"):
-                adj.educator_expenses = float(data["educator_expenses"])
-            if data.get("self_employment_health_insurance"):
-                adj.self_employment_health_insurance = float(data["self_employment_health_insurance"])
-            if data.get("alimony_paid"):
-                adj.alimony_paid = float(data["alimony_paid"])
+            fields = (
+                "hsa_contributions",
+                "ira_contributions",
+                "student_loan_interest",
+                "educator_expenses",
+                "self_employment_health_insurance",
+                "alimony_paid",
+            )
+            parsed = {}
+            for field_name in fields:
+                if field_name in data and data[field_name] is not None:
+                    value = _safe_number(data[field_name])
+                    if value is None or value < 0:
+                        return False
+                    parsed[field_name] = value
+            for field_name, value in parsed.items():
+                setattr(self.profile.adjustments, field_name, value)
 
         elif step_id == "deductions_choice":
-            pref = data.get("deduction_preference", "auto")
-            if pref == "standard":
+            preference = str(data.get("deduction_preference") or "auto").strip().lower()
+            if preference == "standard":
                 self.profile.use_itemized = False
-            elif pref == "itemized":
+            elif preference == "itemized":
                 self.profile.use_itemized = True
+            elif preference == "auto":
+                self.profile.use_itemized = None
             else:
-                self.profile.use_itemized = None  # Auto-optimize
+                return False
 
         elif step_id == "itemized_deductions":
-            item = self.profile.itemized_deductions
-            if data.get("medical_expenses"):
-                item.medical_expenses = float(data["medical_expenses"])
-            if data.get("state_local_taxes"):
-                item.state_local_taxes = float(data["state_local_taxes"])
-            if data.get("mortgage_interest"):
-                item.mortgage_interest = float(data["mortgage_interest"])
-            if data.get("charitable_cash"):
-                item.charitable_cash = float(data["charitable_cash"])
-            if data.get("charitable_noncash"):
-                item.charitable_noncash = float(data["charitable_noncash"])
-            if data.get("other_deductions"):
-                item.other_deductions = float(data["other_deductions"])
+            fields = (
+                "medical_expenses",
+                "state_local_taxes",
+                "mortgage_interest",
+                "charitable_cash",
+                "charitable_noncash",
+                "other_deductions",
+            )
+            parsed = {}
+            for field_name in fields:
+                if field_name in data and data[field_name] is not None:
+                    value = _safe_number(data[field_name])
+                    if value is None or value < 0:
+                        return False
+                    parsed[field_name] = value
+            for field_name, value in parsed.items():
+                setattr(self.profile.itemized_deductions, field_name, value)
 
         elif step_id == "payments_withholding":
-            if data.get("estimated_federal_payments"):
-                self.profile.payments.estimated_federal_payments = float(data["estimated_federal_payments"])
-            if data.get("estimated_state_payments"):
-                self.profile.payments.estimated_state_payments = float(data["estimated_state_payments"])
+            fields = ("estimated_federal_payments", "estimated_state_payments")
+            parsed = {}
+            for field_name in fields:
+                if field_name in data and data[field_name] is not None:
+                    value = _safe_number(data[field_name])
+                    if value is None or value < 0:
+                        return False
+                    parsed[field_name] = value
+            for field_name, value in parsed.items():
+                setattr(self.profile.payments, field_name, value)
 
-    def _process_income_types(self, data: dict):
-        """Parse income types from the income_sources step."""
-        income_types = data.get("income_types", [])
-        if isinstance(income_types, str):
-            income_types = [t.strip().lower() for t in income_types.split(",")]
-        elif isinstance(income_types, list):
-            income_types = [str(t).strip().lower() for t in income_types]
+        return True
 
-        type_mapping = {
-            "w2": "w2", "w-2": "w2", "wages": "w2", "salary": "w2", "employment": "w2",
-            "1099-nec": "self_employment", "self-employment": "self_employment",
-            "freelance": "self_employment", "self employment": "self_employment",
-            "1099-int": "interest", "interest": "interest",
-            "1099-div": "dividends", "dividends": "dividends", "dividend": "dividends",
-            "1099-b": "capital_gains", "capital gains": "capital_gains",
-            "stocks": "capital_gains", "crypto": "capital_gains", "investments": "capital_gains",
-            "1099-r": "retirement", "retirement": "retirement", "pension": "retirement",
-            "401k": "retirement", "ira": "retirement",
-            "rental": "rental", "rent": "rental",
+    def _set_pending_income_types(self, income_types: list[str]) -> None:
+        ordered = [income_type for income_type in _INCOME_TYPE_ORDER if income_type in income_types]
+        self.profile.interview_state.selected_income_types = ordered
+        self._pending_income_types = set(ordered)
+
+    def _process_income_types(self, data: dict) -> list[str]:
+        """Parse, canonicalize, deduplicate, and persist selected income types."""
+        raw_income_types = data.get("income_types", []) if isinstance(data, dict) else []
+        if raw_income_types is None:
+            raw_income_types = []
+        elif isinstance(raw_income_types, str):
+            raw_income_types = [part for part in re.split(r"[,;]", raw_income_types) if part.strip()]
+        elif not isinstance(raw_income_types, (list, tuple, set)):
+            raw_income_types = [raw_income_types]
+
+        patterns = {
+            "self_employment": (
+                "1099-nec",
+                "1099 nec",
+                "self-employment",
+                "self employment",
+                "freelance",
+                "contractor",
+                "side income",
+            ),
+            "interest": ("1099-int", "1099 int", "interest"),
+            "dividends": ("1099-div", "1099 div", "dividend"),
+            "capital_gains": (
+                "1099-b",
+                "1099 b",
+                "capital gain",
+                "stock sale",
+                "stocks",
+                "crypto",
+                "investment sale",
+            ),
+            "retirement": ("1099-r", "1099 r", "retirement", "pension", "401k"),
+            "rental": ("rental", "rent income"),
+            "other": ("other", "miscellaneous"),
+            "w2": ("w-2", "w2", "wages", "salary", "employment"),
         }
 
-        self._pending_income_types = set()
-        for it in income_types:
-            for key, mapped in type_mapping.items():
-                if key in it:
-                    self._pending_income_types.add(mapped)
+        selected: set[str] = set()
+        for raw_value in raw_income_types:
+            value = str(raw_value).strip().lower().replace("_", " ")
+            if not value:
+                continue
+            for canonical, aliases in patterns.items():
+                if any(alias in value for alias in aliases):
+                    # "self employment" must never also match generic employment.
+                    if canonical == "w2" and "self employment" in value:
+                        continue
+                    selected.add(canonical)
+
+        ordered = [income_type for income_type in _INCOME_TYPE_ORDER if income_type in selected]
+        self._set_pending_income_types(ordered)
+        return ordered
 
     def _route_first_income_type(self) -> str:
         """Route to the first pending income type."""
-        order = ["w2", "self_employment", "interest", "dividends", "capital_gains", "retirement", "rental"]
-        for income_type in order:
+        for income_type in _INCOME_TYPE_ORDER:
             if income_type in self._pending_income_types:
                 return self._income_type_to_step(income_type)
         return "other_income"
 
     def _route_next_income_after(self, current_type: str) -> str:
         """Route to the next income type after the current one is done."""
-        order = ["w2", "self_employment", "interest", "dividends", "capital_gains", "retirement", "rental"]
         try:
-            idx = order.index(current_type)
+            idx = _INCOME_TYPE_ORDER.index(current_type)
         except ValueError:
             return "other_income"
 
-        for income_type in order[idx + 1:]:
+        for income_type in _INCOME_TYPE_ORDER[idx + 1 :]:
             if income_type in self._pending_income_types:
                 return self._income_type_to_step(income_type)
         return "other_income"
@@ -684,6 +1031,7 @@ class InterviewEngine:
             "capital_gains": "capital_gains_income",
             "retirement": "retirement_income",
             "rental": "rental_income",
+            "other": "other_income",
         }
         return mapping.get(income_type, "other_income")
 
@@ -691,12 +1039,26 @@ class InterviewEngine:
         """Go back to the previous step. Returns the previous step ID or None."""
         # Simple approach: look at chat history to find the last step transition
         step_order = [
-            "welcome", "filing_status", "personal_info", "dependents",
-            "income_sources", "w2_income", "w2_more",
-            "self_employment_income", "interest_income", "dividend_income",
-            "capital_gains_income", "retirement_income", "rental_income",
-            "other_income", "adjustments", "deductions_choice", "itemized_deductions",
-            "credits", "payments_withholding", "review_summary",
+            "welcome",
+            "filing_status",
+            "personal_info",
+            "dependents",
+            "income_sources",
+            "w2_income",
+            "w2_more",
+            "self_employment_income",
+            "interest_income",
+            "dividend_income",
+            "capital_gains_income",
+            "retirement_income",
+            "rental_income",
+            "other_income",
+            "adjustments",
+            "deductions_choice",
+            "itemized_deductions",
+            "credits",
+            "payments_withholding",
+            "review_summary",
         ]
 
         try:

@@ -1,6 +1,5 @@
 """Tests for document schemas."""
 
-
 from ai_tax_prep.documents.schemas import (
     DOC_TYPE_NAMES,
     DOC_TYPE_SCHEMAS,

@@ -48,6 +48,7 @@ def check_prompt_injection(text: str) -> ValidationResult:
 
 # --- Input Validation ---
 
+
 def validate_dollar_amount(value: float, field_name: str, max_reasonable: float = 10_000_000) -> ValidationResult:
     """Validate a dollar amount is reasonable."""
     if value < 0:
@@ -89,11 +90,56 @@ def validate_filing_status(status: str) -> ValidationResult:
 def validate_state(state: str) -> ValidationResult:
     """Validate state is a valid US state code."""
     valid_states = {
-        "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
-        "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
-        "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
-        "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
-        "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+        "AL",
+        "AK",
+        "AZ",
+        "AR",
+        "CA",
+        "CO",
+        "CT",
+        "DE",
+        "FL",
+        "GA",
+        "HI",
+        "ID",
+        "IL",
+        "IN",
+        "IA",
+        "KS",
+        "KY",
+        "LA",
+        "ME",
+        "MD",
+        "MA",
+        "MI",
+        "MN",
+        "MS",
+        "MO",
+        "MT",
+        "NE",
+        "NV",
+        "NH",
+        "NJ",
+        "NM",
+        "NY",
+        "NC",
+        "ND",
+        "OH",
+        "OK",
+        "OR",
+        "PA",
+        "RI",
+        "SC",
+        "SD",
+        "TN",
+        "TX",
+        "UT",
+        "VT",
+        "VA",
+        "WA",
+        "WV",
+        "WI",
+        "WY",
         "DC",
     }
     if state.upper().strip() not in valid_states:
@@ -130,10 +176,7 @@ def validate_percentage(value: float, field_name: str) -> ValidationResult:
 
 # --- Output Sanitization ---
 
-DISCLAIMER_SHORT = (
-    "Note: This is an estimate for informational purposes only, "
-    "not professional tax advice."
-)
+DISCLAIMER_SHORT = "Note: This is an estimate for informational purposes only, not professional tax advice."
 
 DISCLAIMER_FULL = (
     "DISCLAIMER: This tool provides tax estimates for informational purposes only. "
@@ -156,13 +199,14 @@ def sanitize_llm_output(text: str) -> str:
 
     # Remove raw JSON blocks that leaked into display
     # Match ```json ... ``` blocks
-    text = re.sub(r'```json\s*\{[\s\S]*?\}\s*```', '', text)
+    text = re.sub(r"```json\s*\{[\s\S]*?\}\s*```", "", text)
 
     # If the entire response looks like a JSON object, try to extract display_text
     stripped = text.strip()
-    if stripped.startswith('{') and stripped.endswith('}'):
+    if stripped.startswith("{") and stripped.endswith("}"):
         try:
             import json
+
             parsed = json.loads(stripped)
             if "display_text" in parsed:
                 return parsed["display_text"]
@@ -171,10 +215,13 @@ def sanitize_llm_output(text: str) -> str:
 
     # Block LLM from asking for SSN/TIN
     import re as _re
-    if _re.search(r'(?i)(social\s+security\s+number|SSN|taxpayer\s+identification|TIN\b.*needed|need\s+your\s+SSN)', text):
+
+    if _re.search(
+        r"(?i)(social\s+security\s+number|SSN|taxpayer\s+identification|TIN\b.*needed|need\s+your\s+SSN)", text
+    ):
         text = _re.sub(
-            r'(?i)[^.]*(?:social\s+security|SSN|taxpayer\s+identification)[^.]*\.',
-            'We do not need your Social Security Number for this estimate.',
+            r"(?i)[^.]*(?:social\s+security|SSN|taxpayer\s+identification)[^.]*\.",
+            "We do not need your Social Security Number for this estimate.",
             text,
         )
 
@@ -216,8 +263,12 @@ def flag_complex_situation(profile_summary: dict) -> list[str]:
     total_income = sum(
         profile_summary.get(k, 0)
         for k in [
-            "total_wages", "total_self_employment", "total_interest",
-            "total_dividends", "total_capital_gains", "total_rental",
+            "total_wages",
+            "total_self_employment",
+            "total_interest",
+            "total_dividends",
+            "total_capital_gains",
+            "total_rental",
             "total_retirement",
         ]
     )

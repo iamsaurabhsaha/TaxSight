@@ -35,6 +35,15 @@ Thumbs.db
 .coverage
 htmlcov/
 .pytest_cache/
+.ruff_cache/
+
+# Generated tax artifacts must never be committed accidentally
+tax_report_*.pdf
+exports/
+
+# Frontend build output and dependencies
+frontend/node_modules/
+frontend/dist/
 
 # Alembic
 alembic/versions/*.pyc

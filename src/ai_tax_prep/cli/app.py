@@ -1,6 +1,5 @@
 """Typer CLI application — main entry point."""
 
-
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -12,7 +11,7 @@ from ai_tax_prep.llm.client import LLMClient
 
 app = typer.Typer(
     name="taxsight",
-    help="TaxSight — Privacy-first tax preparation with BYOK LLM support.",
+    help="TaxSight — Local-first US tax organizer and estimator.",
     no_args_is_help=True,
 )
 console = Console()
@@ -25,7 +24,7 @@ DISCLAIMER = (
 
 
 # --- Config commands ---
-config_app = typer.Typer(help="Configure LLM provider and API keys.")
+config_app = typer.Typer(help="Configure document/interview providers and privacy settings.")
 app.add_typer(config_app, name="config")
 
 
@@ -35,9 +34,14 @@ def config_show():
     settings = get_settings()
     console.print(f"[bold]Provider:[/bold]  {settings.llm_provider}")
     console.print(f"[bold]Model:[/bold]     {settings.resolved_model}")
-    console.print(f"[bold]API Key:[/bold]   {'****' + settings.api_key[-4:] if settings.api_key else 'not set (using env var)'}")
+    console.print(f"[bold]API Key:[/bold]   {'****' + settings.api_key[-4:] if settings.api_key else 'not set'}")
     console.print(f"[bold]DB Path:[/bold]   {settings.db_path}")
     console.print(f"[bold]PE Mode:[/bold]   {settings.pe_mode}")
+    console.print(
+        f"[bold]External data sharing:[/bold] "
+        f"{'enabled by consent' if settings.allow_external_services else 'disabled'}"
+    )
+    console.print(f"[bold]Raw OCR storage:[/bold] {'enabled' if settings.store_raw_ocr_text else 'disabled'}")
 
 
 @config_app.command("test")
@@ -51,10 +55,11 @@ def config_test():
         console.print(f"[green]Connected![/green] Response: {result['response']}")
     else:
         console.print(f"[red]Failed:[/red] {result['error']}")
+        raise typer.Exit(1)
 
 
 # --- Session commands ---
-session_app = typer.Typer(help="Manage tax preparation sessions.")
+session_app = typer.Typer(help="Manage local return workspaces.")
 app.add_typer(session_app, name="session")
 
 
@@ -141,12 +146,13 @@ def interview(
     name: str | None = typer.Option(None, "--name", "-n", help="Session name to start/resume"),
     session_id: str | None = typer.Option(None, "--id", help="Session ID to start/resume"),
 ):
-    """Start or resume a tax preparation interview."""
+    """Start or resume a guided tax-information interview."""
     if not name and not session_id:
         console.print("[red]Please specify a session:[/red] --name <name> or --id <id>")
         raise typer.Exit(1)
 
     from ai_tax_prep.cli.interview import run_interview
+
     run_interview(session_name=name, session_id=session_id)
 
 
@@ -157,6 +163,7 @@ def calculate(
 ):
     """Calculate tax estimate for a session."""
     from ai_tax_prep.cli.report import run_calculate
+
     run_calculate(session_name=name)
 
 
@@ -168,6 +175,7 @@ def report(
 ):
     """Generate a PDF tax report."""
     from ai_tax_prep.cli.report import run_report
+
     run_report(session_name=name, output=output)
 
 
@@ -179,10 +187,30 @@ def what_if(
 ):
     """Run a what-if tax scenario comparison."""
     from ai_tax_prep.cli.report import run_whatif
+
     run_whatif(session_name=name, scenario=scenario)
 
 
 # --- Top-level commands ---
+@app.command()
+def ui(
+    no_open: bool = typer.Option(
+        False,
+        "--no-open",
+        help="Start the local interface without opening a browser window.",
+    ),
+):
+    """Launch the private, loopback-only graphical interface."""
+    settings = get_settings()
+    browser_host = f"[{settings.ui_host}]" if ":" in settings.ui_host else settings.ui_host
+    console.print(f"[green]TaxSight is available locally at[/green] http://{browser_host}:{settings.ui_port}")
+    console.print("[dim]Keep this terminal open. Press Ctrl+C to stop TaxSight.[/dim]")
+
+    from ai_tax_prep.web.__main__ import run_server
+
+    run_server(open_browser=not no_open)
+
+
 @app.command()
 def version():
     """Show version."""
@@ -194,7 +222,7 @@ def main(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show detailed output"),
     debug: bool = typer.Option(False, "--debug", help="Show debug information"),
 ):
-    """TaxSight — Privacy-first tax preparation with BYOK LLM support."""
+    """TaxSight — Local-first US tax organizer and estimator."""
     import logging
 
     if debug:

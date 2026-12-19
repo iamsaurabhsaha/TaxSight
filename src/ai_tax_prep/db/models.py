@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 
@@ -32,7 +33,7 @@ class Session(Base):
     __tablename__ = "sessions"
 
     id = Column(String, primary_key=True, default=_new_id)
-    name = Column(String, nullable=False)
+    name = Column(String, nullable=False, unique=True)
     tax_year = Column(Integer, nullable=False)
     status = Column(String, nullable=False, default="in_progress")
     current_step = Column(String, nullable=True)
@@ -62,15 +63,24 @@ class TaxProfile(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("session_id", "file_hash", name="uq_document_session_hash"),)
 
     id = Column(String, primary_key=True, default=_new_id)
     session_id = Column(String, ForeignKey("sessions.id"), nullable=False)
     doc_type = Column(String, nullable=False)
     file_path = Column(String, nullable=False)
+    original_filename = Column(String, nullable=True)
+    file_hash = Column(String(64), nullable=True)
+    tax_year = Column(Integer, nullable=True)
     ocr_text = Column(Text, nullable=True)
     extracted_data = Column(Text, default="{}")  # JSON blob
     confidence_score = Column(Float, nullable=True)
+    classification_confidence = Column(Float, nullable=True)
     needs_review = Column(Boolean, default=False)
+    review_status = Column(String, nullable=False, default="pending")
+    extraction_error = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    applied_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=_utcnow)
 
     session = relationship("Session", back_populates="documents")
@@ -113,6 +123,11 @@ class CalculationResult(Base):
     input_snapshot = Column(Text, default="{}")  # JSON blob
     result_data = Column(Text, default="{}")  # JSON blob
     warnings = Column(Text, default="[]")  # JSON array
+    calculation_status = Column(String, nullable=False, default="estimate")
+    app_version = Column(String, nullable=True)
+    policy_version = Column(String, nullable=True)
+    schema_version = Column(String, nullable=False, default="1")
+    input_hash = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=_utcnow)
 
     session = relationship("Session", back_populates="calculation_results")

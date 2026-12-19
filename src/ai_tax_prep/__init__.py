@@ -1,3 +1,3 @@
-"""TaxSight — Privacy-first tax preparation with BYOK LLM support."""
+"""TaxSight — local-first tax organizer and estimator."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -1,44 +1,51 @@
-"""LiteLLM wrapper with BYOK key management, retry logic, and structured output support."""
+"""LiteLLM wrapper with explicit privacy consent and bounded requests."""
 
 import json
 import logging
-import os
 import re
 import time
 
-import litellm
-
 from ai_tax_prep.config.settings import Settings, get_settings
-
-# Suppress litellm logging noise
-litellm.suppress_debug_info = True
 
 logger = logging.getLogger("ai_tax_prep.llm")
 
 MAX_RETRIES = 3
-RETRY_DELAY_SECONDS = 2
+RETRY_DELAY_SECONDS = 1
 
 
 class LLMError(Exception):
     """Raised when LLM call fails after retries."""
+
     pass
+
+
+def _litellm():
+    """Import LiteLLM only when a model call is made.
+
+    LiteLLM performs non-trivial module initialization. Keeping it out of the
+    import path makes local CLI/UI startup deterministic and offline-friendly.
+    """
+    import litellm
+
+    litellm.suppress_debug_info = True
+    return litellm
 
 
 class LLMClient:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or get_settings()
-        self._configure_env()
 
-    def _configure_env(self) -> None:
-        if self.settings.llm_provider == "anthropic" and self.settings.anthropic_api_key:
-            os.environ["ANTHROPIC_API_KEY"] = self.settings.anthropic_api_key
-        elif self.settings.llm_provider == "openai" and self.settings.openai_api_key:
-            os.environ["OPENAI_API_KEY"] = self.settings.openai_api_key
-        elif self.settings.llm_provider == "gemini" and self.settings.gemini_api_key:
-            os.environ["GEMINI_API_KEY"] = self.settings.gemini_api_key
-
+    def _completion_kwargs(self) -> dict:
+        """Build request options without copying secrets into process globals."""
+        kwargs = {
+            "model": self.settings.resolved_model,
+            "timeout": self.settings.llm_timeout_seconds,
+        }
+        if self.settings.api_key:
+            kwargs["api_key"] = self.settings.api_key
         if self.settings.llm_provider == "ollama":
-            os.environ["OLLAMA_API_BASE"] = self.settings.ollama_base_url
+            kwargs["api_base"] = self.settings.ollama_base_url
+        return kwargs
 
     def _call_with_retry(self, fn, *args, **kwargs):
         """Call a function with retry logic for transient failures."""
@@ -50,12 +57,27 @@ class LLMClient:
                 last_error = e
                 error_str = str(e).lower()
 
-                # Don't retry on auth errors or bad requests
-                if any(term in error_str for term in ["api key", "authentication", "unauthorized", "invalid_api_key"]):
+                # Authentication, validation, and policy errors are not transient.
+                if any(
+                    term in error_str
+                    for term in [
+                        "api key",
+                        "authentication",
+                        "unauthorized",
+                        "invalid_api_key",
+                        "bad request",
+                        "invalid request",
+                        "unsupported",
+                        "400",
+                        "401",
+                        "403",
+                        "404",
+                    ]
+                ):
                     raise LLMError(
-                        f"Authentication failed for {self.settings.llm_provider}. "
-                        f"Please check your API key. Error: {e}"
-                    )
+                        f"The {self.settings.llm_provider} request was rejected. "
+                        "Check the configured provider, model, consent, and API key."
+                    ) from e
 
                 if "rate_limit" in error_str or "429" in error_str:
                     wait = RETRY_DELAY_SECONDS * attempt
@@ -64,11 +86,18 @@ class LLMClient:
                     continue
 
                 if attempt < MAX_RETRIES:
-                    logger.warning(f"LLM call failed (attempt {attempt}/{MAX_RETRIES}): {e}")
+                    logger.warning(
+                        "LLM call failed (attempt %s/%s, %s)",
+                        attempt,
+                        MAX_RETRIES,
+                        type(e).__name__,
+                    )
                     time.sleep(RETRY_DELAY_SECONDS)
                     continue
 
-        raise LLMError(f"LLM call failed after {MAX_RETRIES} attempts. Last error: {last_error}")
+        raise LLMError(
+            f"The {self.settings.llm_provider} service did not respond after {MAX_RETRIES} attempts."
+        ) from last_error
 
     def chat(
         self,
@@ -76,17 +105,14 @@ class LLMClient:
         json_mode: bool = False,
         temperature: float = 0.3,
     ) -> str:
-        kwargs = {
-            "model": self.settings.resolved_model,
-            "messages": messages,
-            "temperature": temperature,
-        }
+        kwargs = self._completion_kwargs()
+        kwargs.update({"messages": messages, "temperature": temperature})
 
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
 
         def _do_call():
-            response = litellm.completion(**kwargs)
+            response = _litellm().completion(**kwargs)
             return response.choices[0].message.content
 
         return self._call_with_retry(_do_call)
@@ -96,22 +122,27 @@ class LLMClient:
         messages: list[dict],
         temperature: float = 0.3,
     ):
-        kwargs = {
-            "model": self.settings.resolved_model,
-            "messages": messages,
-            "temperature": temperature,
-            "stream": True,
-        }
+        from ai_tax_prep.llm.guardrails import sanitize_llm_output
+
+        kwargs = self._completion_kwargs()
+        kwargs.update({"messages": messages, "temperature": temperature, "stream": True})
 
         try:
-            response = litellm.completion(**kwargs)
+            response = _litellm().completion(**kwargs)
+            chunks = []
             for chunk in response:
                 delta = chunk.choices[0].delta
                 if delta and delta.content:
-                    yield delta.content
+                    chunks.append(delta.content)
+            # The previous implementation yielded untrusted text before its
+            # guardrails ran. Buffer one model response, sanitize it, and only
+            # then expose it to the CLI or local UI.
+            sanitized = sanitize_llm_output("".join(chunks))
+            if sanitized:
+                yield sanitized
         except Exception as e:
-            logger.error(f"Stream error: {e}")
-            raise LLMError(f"Streaming failed: {e}")
+            logger.error("LLM streaming failed for provider %s", self.settings.llm_provider)
+            raise LLMError(f"Streaming failed for {self.settings.llm_provider}.") from e
 
     def chat_json(
         self,
@@ -136,11 +167,12 @@ class LLMClient:
                     return json.loads(match.group(0))
                 except json.JSONDecodeError:
                     pass
-            raise ValueError(f"Could not parse JSON from LLM response: {content[:200]}")
+            raise ValueError("The model response was not valid structured JSON")
 
     def count_tokens(self, text: str) -> int:
         try:
             import tiktoken
+
             enc = tiktoken.get_encoding("cl100k_base")
             return len(enc.encode(text))
         except Exception:
@@ -164,6 +196,7 @@ class LLMClient:
         if provider == "ollama":
             try:
                 import httpx
+
                 r = httpx.get(self.settings.ollama_base_url, timeout=5.0)
                 if r.status_code != 200:
                     issues.append(f"Ollama not responding at {self.settings.ollama_base_url}")
@@ -171,9 +204,6 @@ class LLMClient:
                 issues.append(f"Cannot connect to Ollama at {self.settings.ollama_base_url}. Is it running?")
         else:
             if not self.settings.api_key:
-                issues.append(
-                    f"No API key set for {provider}. "
-                    f"Set it in .env or as environment variable."
-                )
+                issues.append(f"No API key set for {provider}. Set it in .env or as environment variable.")
 
         return {"provider": provider, "issues": issues, "ok": len(issues) == 0}

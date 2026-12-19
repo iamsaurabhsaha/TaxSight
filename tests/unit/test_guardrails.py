@@ -1,6 +1,5 @@
 """Tests for safety guardrails."""
 
-
 from ai_tax_prep.llm.guardrails import (
     add_disclaimer,
     check_prompt_injection,
@@ -68,8 +67,13 @@ class TestDollarValidation:
 
 class TestFilingStatusValidation:
     def test_valid_statuses(self):
-        for status in ["single", "married_filing_jointly", "married_filing_separately",
-                        "head_of_household", "qualifying_surviving_spouse"]:
+        for status in [
+            "single",
+            "married_filing_jointly",
+            "married_filing_separately",
+            "head_of_household",
+            "qualifying_surviving_spouse",
+        ]:
             assert validate_filing_status(status).is_valid is True
 
     def test_invalid_status(self):
@@ -130,23 +134,41 @@ class TestSanitizeLLMOutput:
 
 class TestComplexSituation:
     def test_high_income_warning(self):
-        summary = {"total_wages": 600000, "total_self_employment": 0,
-                    "total_interest": 0, "total_dividends": 0,
-                    "total_capital_gains": 0, "total_rental": 0, "total_retirement": 0}
+        summary = {
+            "total_wages": 600000,
+            "total_self_employment": 0,
+            "total_interest": 0,
+            "total_dividends": 0,
+            "total_capital_gains": 0,
+            "total_rental": 0,
+            "total_retirement": 0,
+        }
         warnings = flag_complex_situation(summary)
         assert len(warnings) > 0
         assert any("$500,000" in w for w in warnings)
 
     def test_rental_warning(self):
-        summary = {"total_wages": 50000, "total_self_employment": 0,
-                    "total_interest": 0, "total_dividends": 0,
-                    "total_capital_gains": 0, "total_rental": 12000, "total_retirement": 0}
+        summary = {
+            "total_wages": 50000,
+            "total_self_employment": 0,
+            "total_interest": 0,
+            "total_dividends": 0,
+            "total_capital_gains": 0,
+            "total_rental": 12000,
+            "total_retirement": 0,
+        }
         warnings = flag_complex_situation(summary)
         assert any("rental" in w.lower() for w in warnings)
 
     def test_no_warnings_simple(self):
-        summary = {"total_wages": 50000, "total_self_employment": 0,
-                    "total_interest": 100, "total_dividends": 0,
-                    "total_capital_gains": 0, "total_rental": 0, "total_retirement": 0}
+        summary = {
+            "total_wages": 50000,
+            "total_self_employment": 0,
+            "total_interest": 100,
+            "total_dividends": 0,
+            "total_capital_gains": 0,
+            "total_rental": 0,
+            "total_retirement": 0,
+        }
         warnings = flag_complex_situation(summary)
         assert len(warnings) == 0

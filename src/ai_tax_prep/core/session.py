@@ -1,10 +1,14 @@
 """Session lifecycle management — create, resume, list."""
 
-
+from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.tax_profile import TaxProfile
 from ai_tax_prep.db.database import get_session_factory, init_db
 from ai_tax_prep.db.models import Session
 from ai_tax_prep.db.repository import SessionRepository, TaxProfileRepository
+
+
+class CorruptTaxProfileError(ValueError):
+    """Raised when persisted profile JSON cannot be safely recovered."""
 
 
 class SessionManager:
@@ -16,6 +20,10 @@ class SessionManager:
         return self._factory()
 
     def create_session(self, name: str, tax_year: int = 2025) -> Session:
+        supported_years = get_settings().supported_tax_years
+        if tax_year not in supported_years:
+            supported = ", ".join(str(year) for year in supported_years)
+            raise ValueError(f"Tax year {tax_year} is not supported. Supported tax year(s): {supported}.")
         db = self._get_db()
         try:
             repo = SessionRepository(db)
@@ -66,8 +74,11 @@ class SessionManager:
             if db_profile and db_profile.profile_data:
                 try:
                     return TaxProfile.from_json(db_profile.profile_data)
-                except Exception:
-                    return TaxProfile()
+                except Exception as exc:
+                    raise CorruptTaxProfileError(
+                        "The saved tax profile is corrupted or incompatible and was not reset. "
+                        "Restore a backup or export the session for recovery before continuing."
+                    ) from exc
             return TaxProfile()
         finally:
             db.close()

@@ -1,12 +1,22 @@
 """Hybrid tax calculation engine — orchestrates PolicyEngine + custom logic."""
 
+import copy
+import hashlib
 import json
+import math
+import re
+from importlib.metadata import PackageNotFoundError, version
+from typing import Literal
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ai_tax_prep import __version__
 from ai_tax_prep.config.settings import get_settings
 from ai_tax_prep.core.tax_profile import TaxProfile
 from ai_tax_prep.db.database import get_session_factory, init_db
 from ai_tax_prep.db.models import CalculationResult
 from ai_tax_prep.llm.client import LLMClient
+from ai_tax_prep.tax.capabilities import assess_tax_profile
 from ai_tax_prep.tax.custom_calcs import (
     calculate_effective_rates,
     calculate_schedule_c_detail,
@@ -15,6 +25,40 @@ from ai_tax_prep.tax.custom_calcs import (
 )
 from ai_tax_prep.tax.deductions import find_deductions_and_credits
 from ai_tax_prep.tax.policyengine_adapter import calculate_local, calculate_via_api
+
+
+class TaxCalculationUnavailableError(RuntimeError):
+    """Raised when TaxSight cannot safely produce a calculation."""
+
+
+class WhatIfChanges(BaseModel):
+    """Validated, closed set of changes supported by ``TaxEngine.what_if``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ira_contribution: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    hsa_contribution: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    filing_status: (
+        Literal[
+            "single",
+            "married_filing_jointly",
+            "married_filing_separately",
+            "head_of_household",
+            "qualifying_surviving_spouse",
+        ]
+        | None
+    ) = None
+    additional_income: float | None = Field(default=None, allow_inf_nan=False)
+    charitable_donation: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    use_itemized: bool | None = None
+    retirement_contribution: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @field_validator("filing_status", mode="before")
+    @classmethod
+    def normalize_filing_status(cls, value):
+        if value is None or not isinstance(value, str):
+            return value
+        return re.sub(r"[^a-z]+", "_", value.strip().lower()).strip("_")
 
 
 class TaxEngine:
@@ -30,93 +74,108 @@ class TaxEngine:
     def _get_db(self):
         return self._db_factory()
 
-    def calculate(self, profile: TaxProfile) -> dict:
-        """Run full tax calculation and return comprehensive results."""
+    def calculate(self, profile: TaxProfile, *, persist: bool = True) -> dict:
+        """Run a calculation, preserving scope and engine-failure provenance."""
+        mode = self.settings.pe_mode
+        scope = assess_tax_profile(profile, engine_mode=mode)
+        if scope["blockers"]:
+            raise TaxCalculationUnavailableError(" ".join(scope["blockers"]))
 
-        # Step 1: PolicyEngine calculation
-        if self.settings.pe_mode == "local":
-            pe_result = calculate_local(profile)
+        if mode == "local":
+            primary_result = calculate_local(profile)
+        elif mode == "api":
+            if self.settings.allow_external_services:
+                primary_result = calculate_via_api(profile)
+            else:
+                primary_result = {
+                    "engine": "policyengine_api",
+                    "success": False,
+                    "error": ("PolicyEngine API use requires explicit external-service consent."),
+                }
+        elif mode == "disabled":
+            primary_result = {
+                "engine": "policyengine_disabled",
+                "success": False,
+                "error": "PolicyEngine is disabled by configuration.",
+            }
         else:
-            pe_result = calculate_via_api(profile)
+            primary_result = {
+                "engine": "policyengine_unknown",
+                "success": False,
+                "error": f"Unsupported PolicyEngine mode: {mode}",
+            }
 
-        if not pe_result.get("success"):
-            # Fallback: return what we can compute ourselves
+        primary_error = None
+        warnings = list(scope["warnings"])
+        if primary_result.get("success"):
+            pe_result = primary_result
+            calculation_status = "estimate_only" if warnings else "supported"
+        else:
+            primary_error = str(primary_result.get("error") or "Unknown PolicyEngine failure")
+            fallback_scope = assess_tax_profile(profile, engine_mode="fallback")
+            if fallback_scope["blockers"]:
+                reason = " ".join(fallback_scope["blockers"])
+                raise TaxCalculationUnavailableError(
+                    f"PolicyEngine calculation was unavailable ({primary_error}). {reason}"
+                )
+            warnings.extend(fallback_scope["warnings"])
+            warnings.append(f"PolicyEngine calculation was unavailable: {primary_error}")
             pe_result = self._fallback_estimate(profile)
+            calculation_status = "limited_estimate"
 
-        # Step 2: Custom calculations (withholding, refund, SE detail)
+        warnings.extend(pe_result.get("warnings", []))
+        warnings.extend(pe_result.get("phaseout_warnings", []))
+        warnings = list(dict.fromkeys(warnings))
+
         se_detail = calculate_se_tax_detail(profile)
-
-        # Inject our SE tax into pe_result if PE didn't compute it
-        if pe_result.get("self_employment_tax", 0) == 0 and se_detail["total_se_tax"] > 0:
-            pe_result["self_employment_tax"] = se_detail["total_se_tax"]
-
         custom_result = calculate_withholding_and_refund(profile, pe_result)
         schedule_c = calculate_schedule_c_detail(profile)
         rates = calculate_effective_rates(profile, pe_result, custom_result)
-
-        # Step 3: Deduction/credit finder
         suggestions = find_deductions_and_credits(profile, pe_result)
 
-        # Step 4: Combine results
+        input_snapshot = profile.to_json()
         result = {
+            "success": True,
+            "calculation_status": calculation_status,
+            "is_estimate": calculation_status != "supported",
             "tax_year": profile.tax_year,
             "filing_status": profile.personal_info.filing_status,
             "state": profile.personal_info.state_of_residence,
-
-            # Income
             "total_gross_income": rates["total_gross_income"],
-            "agi": pe_result.get("agi", 0),
-            "taxable_income": pe_result.get("taxable_income", 0),
-
-            # Deductions
-            "standard_deduction": pe_result.get("standard_deduction", 0),
-            "itemizes": pe_result.get("itemizes", False),
-            "itemized_total": profile.itemized_deductions.total(),
-
-            # Federal Tax
-            "federal_income_tax": pe_result.get("federal_income_tax", 0),
-            "income_tax_before_credits": pe_result.get("income_tax_before_credits", 0),
-
-            # Self-Employment
+            "agi": pe_result["agi"],
+            "taxable_income": pe_result["taxable_income"],
+            "standard_deduction": pe_result["standard_deduction"],
+            "itemizes": pe_result["itemizes"],
+            "itemized_total": pe_result.get("itemized_deduction", profile.itemized_deductions.total()),
+            "deduction_used": pe_result.get(
+                "deduction_used",
+                pe_result.get("itemized_deduction", 0) if pe_result["itemizes"] else pe_result["standard_deduction"],
+            ),
+            "federal_income_tax": pe_result["federal_income_tax"],
+            "income_tax_before_credits": pe_result["income_tax_before_credits"],
             "se_tax_detail": se_detail,
             "schedule_c": schedule_c,
-
-            # Credits
-            "eitc": pe_result.get("eitc", 0),
-            "child_tax_credit": pe_result.get("child_tax_credit", 0),
-
-            # State
-            "state_income_tax": pe_result.get("state_income_tax", 0),
-
-            # Withholding & Refund
+            "eitc": pe_result["eitc"],
+            "child_tax_credit": pe_result["child_tax_credit"],
+            "state_income_tax": pe_result["state_income_tax"],
             **custom_result,
-
-            # Rates
             **rates,
-
-            # Suggestions
             "deduction_credit_suggestions": suggestions,
-
-            # Engine info
             "engine_used": pe_result.get("engine", "unknown"),
-            "warnings": pe_result.get("phaseout_warnings", []),
+            "primary_engine": primary_result.get("engine", "unknown"),
+            "primary_engine_error": primary_error,
+            "app_version": __version__,
+            "policy_version": _policy_version(pe_result.get("engine", "unknown")),
+            "schema_version": "1",
+            "input_hash": hashlib.sha256(input_snapshot.encode("utf-8")).hexdigest(),
+            "warnings": warnings,
         }
 
-        # Add warnings
-        if not pe_result.get("success"):
-            result["warnings"].append(
-                "PolicyEngine calculation failed. Results are based on simplified estimates."
-            )
-
         if profile.use_itemized is None:
-            # Auto-optimize
-            if profile.itemized_deductions.total() > pe_result.get("standard_deduction", 0):
-                result["deduction_recommendation"] = "itemized"
-            else:
-                result["deduction_recommendation"] = "standard"
+            result["deduction_recommendation"] = "itemized" if result["itemizes"] else "standard"
 
-        # Step 5: Save to database
-        self._save_result(profile, result)
+        if persist:
+            self._save_result(profile, result)
 
         return result
 
@@ -133,37 +192,29 @@ class TaxEngine:
         Returns:
             Dict with "baseline", "scenario", and "difference" results.
         """
-        import copy
+        validated = WhatIfChanges.model_validate(changes)
+        fields_set = validated.model_fields_set
 
-        # Calculate baseline
-        baseline = self.calculate(profile)
-
-        # Apply changes to a copy
+        # Scenario exploration must not create calculation-history records.
+        baseline = self.calculate(profile, persist=False)
         modified = copy.deepcopy(profile)
 
-        if "ira_contribution" in changes:
-            modified.adjustments.ira_contributions = float(changes["ira_contribution"])
+        if validated.ira_contribution is not None:
+            modified.adjustments.ira_contributions = validated.ira_contribution
+        if validated.hsa_contribution is not None:
+            modified.adjustments.hsa_contributions = validated.hsa_contribution
+        if validated.filing_status is not None:
+            modified.personal_info.filing_status = validated.filing_status
+        if validated.additional_income is not None:
+            modified.income.other_income += validated.additional_income
+        if validated.charitable_donation is not None:
+            modified.itemized_deductions.charitable_cash += validated.charitable_donation
+        if "use_itemized" in fields_set:
+            modified.use_itemized = validated.use_itemized
+        if validated.retirement_contribution is not None:
+            modified.adjustments.ira_contributions += validated.retirement_contribution
 
-        if "hsa_contribution" in changes:
-            modified.adjustments.hsa_contributions = float(changes["hsa_contribution"])
-
-        if "filing_status" in changes:
-            modified.personal_info.filing_status = changes["filing_status"]
-
-        if "additional_income" in changes:
-            modified.income.other_income += float(changes["additional_income"])
-
-        if "charitable_donation" in changes:
-            modified.itemized_deductions.charitable_cash += float(changes["charitable_donation"])
-
-        if "use_itemized" in changes:
-            modified.use_itemized = changes["use_itemized"]
-
-        if "retirement_contribution" in changes:
-            modified.adjustments.ira_contributions += float(changes["retirement_contribution"])
-
-        # Calculate scenario
-        scenario = self.calculate(modified)
+        scenario = self.calculate(modified, persist=False)
 
         # Compare
         difference = {
@@ -181,51 +232,49 @@ class TaxEngine:
             "baseline": baseline,
             "scenario": scenario,
             "difference": difference,
-            "changes_applied": changes,
+            "changes_applied": validated.model_dump(exclude_unset=True),
         }
 
     def explain_results(self, result: dict) -> str:
-        """Use LLM to generate plain-English explanation of tax results."""
-        prompt = f"""Explain this tax calculation result in plain English. Be concise and helpful.
+        """Return a deterministic explanation whose signs match the calculation."""
+        filing_status = str(result.get("filing_status", "")).replace("_", " ").title()
+        deduction = "itemized" if result.get("itemizes") else "standard"
+        total_balance = float(result.get("total_refund_or_owed", 0))
+        if total_balance >= 0:
+            balance_sentence = f"The estimated combined refund is ${total_balance:,.2f}."
+        else:
+            balance_sentence = f"The estimated combined amount owed is ${abs(total_balance):,.2f}."
 
-Tax Year: {result['tax_year']}
-Filing Status: {result['filing_status']}
-State: {result['state']}
-
-Income:
-- Total Gross Income: ${result['total_gross_income']:,.2f}
-- Adjusted Gross Income: ${result['agi']:,.2f}
-- Taxable Income: ${result['taxable_income']:,.2f}
-
-Deductions:
-- Standard Deduction: ${result['standard_deduction']:,.2f}
-- Using: {'Itemized' if result['itemizes'] else 'Standard'} deduction
-
-Taxes:
-- Federal Income Tax: ${result['federal_income_tax']:,.2f}
-- Self-Employment Tax: ${result['se_tax_detail']['total_se_tax']:,.2f}
-- State Income Tax: ${result['state_income_tax']:,.2f}
-
-Payments & Refund:
-- Federal Withholding: ${result['federal_withholding']:,.2f}
-- Estimated Payments: ${result['estimated_federal_payments']:,.2f}
-- Federal Refund/Owed: ${result['federal_refund_or_owed']:,.2f}
-- State Refund/Owed: ${result['state_refund_or_owed']:,.2f}
-
-Effective Rate: {result['effective_total_rate']:.1f}%
-
-Provide a 4-6 sentence summary. If they're getting a refund, mention it. If they owe, explain why.
-Mention the effective tax rate. End with the disclaimer that this is an estimate.
-"""
-        messages = [
-            {"role": "system", "content": "You are a helpful tax assistant explaining results in plain English."},
-            {"role": "user", "content": prompt},
-        ]
-        return self.llm.chat(messages)
+        status = result.get("calculation_status", "estimate_only")
+        status_sentence = (
+            "This is a limited fallback estimate because the full calculation engine was unavailable."
+            if status == "limited_estimate"
+            else "This result is marked estimate-only because one or more inputs require review."
+            if status == "estimate_only"
+            else "The calculation completed within TaxSight's supported scope."
+        )
+        return " ".join(
+            [
+                f"For tax year {result.get('tax_year')}, the {filing_status} return has "
+                f"${float(result.get('agi', 0)):,.2f} of adjusted gross income and "
+                f"${float(result.get('taxable_income', 0)):,.2f} of taxable income after the {deduction} deduction.",
+                f"Estimated federal income tax is ${float(result.get('federal_income_tax', 0)):,.2f}, "
+                f"and estimated state income tax is ${float(result.get('state_income_tax', 0)):,.2f}.",
+                balance_sentence,
+                f"The estimated effective total tax rate is {float(result.get('effective_total_rate', 0)):.1f}%.",
+                status_sentence,
+                "This estimate is for informational purposes and is not professional tax advice.",
+            ]
+        )
 
     def _fallback_estimate(self, profile: TaxProfile) -> dict:
-        """Simple fallback if PolicyEngine is unavailable."""
+        """Produce a visibly limited 2025 estimate for the supported subset."""
         from ai_tax_prep.tax.custom_calcs import apply_adjustment_phaseouts
+
+        if profile.tax_year != 2025:
+            raise TaxCalculationUnavailableError(
+                f"Fallback calculation is unavailable for tax year {profile.tax_year}."
+            )
 
         total_income = (
             profile.income.total_wages()
@@ -235,72 +284,133 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
             + profile.income.total_capital_gains()
             + profile.income.total_rental()
             + profile.income.total_retirement()
+            + profile.income.other_income
         )
 
-        # Rough standard deduction (2025)
         standard_deductions = {
-            "single": 15_000,
-            "married_filing_jointly": 30_000,
-            "married_filing_separately": 15_000,
-            "head_of_household": 22_500,
-            "qualifying_surviving_spouse": 30_000,
+            "single": 15_750,
+            "married_filing_jointly": 31_500,
+            "married_filing_separately": 15_750,
+            "head_of_household": 23_625,
+            "qualifying_surviving_spouse": 31_500,
         }
-        std_ded = standard_deductions.get(profile.personal_info.filing_status, 15_000)
+        filing_status = profile.personal_info.filing_status
+        if filing_status not in standard_deductions:
+            raise TaxCalculationUnavailableError("Fallback calculation requires a recognized filing status.")
+        std_ded = standard_deductions[filing_status]
 
-        # Compute preliminary AGI for phaseout calculations
-        preliminary_agi = total_income - profile.adjustments.total()
-
-        # Apply adjustment phaseouts (e.g., student loan interest)
-        phaseout_result = apply_adjustment_phaseouts(profile, preliminary_agi)
-        corrections = phaseout_result["corrections"]
-
-        # Recalculate AGI with corrected adjustments
-        corrected_adjustments = profile.adjustments.total()
-        if "student_loan_interest" in corrections:
-            corrected_adjustments -= profile.adjustments.student_loan_interest
-            corrected_adjustments += corrections["student_loan_interest"]
-
-        agi = total_income - corrected_adjustments
-        taxable = max(0, agi - std_ded)
-
-        # Separate qualified dividends for preferential tax rate
-        qualified_divs = profile.income.total_qualified_dividends()
-        ordinary_taxable = max(0, taxable - qualified_divs)
-
-        # Tax ordinary income at regular rates
-        ordinary_tax = self._rough_federal_tax(ordinary_taxable, profile.personal_info.filing_status)
-
-        # Tax qualified dividends at preferential rate (0%/15%/20%)
-        qualified_div_tax = self._qualified_dividend_tax(
-            qualified_divs, ordinary_taxable, profile.personal_info.filing_status
+        se_detail = calculate_se_tax_detail(profile)
+        stated_se_deduction = profile.adjustments.self_employment_tax_deduction
+        se_tax_deduction = stated_se_deduction or se_detail["se_tax_deduction"]
+        other_adjustments = (
+            profile.adjustments.total() - profile.adjustments.student_loan_interest - stated_se_deduction
         )
 
-        federal_tax = ordinary_tax + qualified_div_tax
+        # Student-loan-interest MAGI adds that deduction back, while retaining
+        # the other above-the-line deductions.
+        student_loan_magi = total_income - other_adjustments - se_tax_deduction
+        phaseout_result = apply_adjustment_phaseouts(profile, student_loan_magi)
+        corrections = phaseout_result["corrections"]
+        allowed_student_loan_interest = corrections.get(
+            "student_loan_interest", min(profile.adjustments.student_loan_interest, 2_500)
+        )
+        corrected_adjustments = other_adjustments + se_tax_deduction + allowed_student_loan_interest
+        agi = total_income - corrected_adjustments
 
-        # NJ state tax (use actual NJ brackets instead of flat 5%)
+        itemized = profile.itemized_deductions
+        medical_deduction = max(0, itemized.medical_expenses - max(0, agi) * 0.075)
+        if filing_status == "married_filing_separately":
+            salt_initial_cap = 20_000
+            salt_phaseout_threshold = 250_000
+            salt_floor = 5_000
+        else:
+            salt_initial_cap = 40_000
+            salt_phaseout_threshold = 500_000
+            salt_floor = 10_000
+        salt_cap = max(
+            salt_floor,
+            salt_initial_cap - max(0, agi - salt_phaseout_threshold) * 0.30,
+        )
+        allowed_salt = min(itemized.state_local_taxes, salt_cap)
+        itemized_deduction = (
+            medical_deduction
+            + allowed_salt
+            + itemized.mortgage_interest
+            + itemized.charitable_cash
+            + itemized.charitable_noncash
+            + itemized.other_deductions
+        )
+
+        if profile.use_itemized is True:
+            uses_itemized = True
+        elif profile.use_itemized is False:
+            uses_itemized = False
+        else:
+            uses_itemized = itemized_deduction > std_ded
+        deduction_used = itemized_deduction if uses_itemized else std_ded
+        taxable = max(0, agi - deduction_used)
+
+        qualified_divs = profile.income.total_qualified_dividends()
+        net_long_term_gains = sum(gain.gain_loss for gain in profile.income.capital_gains if gain.is_long_term)
+        net_capital_gains = profile.income.total_capital_gains()
+        preferential_capital_gains = max(0, min(net_capital_gains, net_long_term_gains))
+        preferential_income = min(taxable, qualified_divs + preferential_capital_gains)
+        ordinary_taxable = max(0, taxable - preferential_income)
+
+        ordinary_tax = self._rough_federal_tax(ordinary_taxable, filing_status)
+        preferential_tax = self._qualified_dividend_tax(preferential_income, ordinary_taxable, filing_status)
+        income_tax_before_credits = ordinary_tax + preferential_tax
+
+        qualifying_children = sum(
+            1
+            for dependent in profile.personal_info.dependents
+            if dependent.age < 17 and dependent.months_lived_with_you > 6
+        )
+        ctc_before_phaseout = qualifying_children * 2_200
+        ctc_phaseout_threshold = 400_000 if filing_status == "married_filing_jointly" else 200_000
+        excess_magi = max(0, agi - ctc_phaseout_threshold)
+        ctc_phaseout = math.ceil(excess_magi / 1_000) * 50 if excess_magi else 0
+        available_ctc = max(0, ctc_before_phaseout - ctc_phaseout)
+        applied_ctc = min(income_tax_before_credits, available_ctc)
+        federal_tax = max(0, income_tax_before_credits - applied_ctc)
+
         state = profile.personal_info.state_of_residence
         state_tax = self._rough_state_tax(agi, state, profile.personal_info.filing_status)
+
+        warnings = [
+            "LIMITED ESTIMATE: simplified fallback rules were used; do not treat this as a filing-ready result.",
+            "State tax is a simplified estimate and may omit state deductions, credits, and local taxes.",
+            "Refundable credits, including EITC and the refundable child-tax-credit "
+            "portion, are not calculated by the fallback.",
+            "IRA, HSA, and other adjustments are used as entered; the fallback does "
+            "not validate every eligibility, deductibility, or contribution limit.",
+        ]
+        if profile.personal_info.age >= 65:
+            warnings.append("The fallback does not calculate every age-based 2025 deduction enhancement.")
+        warnings.extend(phaseout_result["warnings"])
 
         return {
             "engine": "fallback",
             "success": True,
             "federal_income_tax": federal_tax,
-            "income_tax_before_credits": federal_tax,
+            "income_tax_before_credits": income_tax_before_credits,
             "taxable_income": taxable,
             "agi": agi,
             "standard_deduction": std_ded,
-            "itemizes": False,
+            "itemizes": uses_itemized,
+            "itemized_deduction": itemized_deduction,
+            "deduction_used": deduction_used,
             "eitc": 0,
-            "child_tax_credit": sum(2000 for d in profile.personal_info.dependents if d.age < 17) ,
-            "self_employment_tax": 0,
+            "child_tax_credit": applied_ctc,
+            "self_employment_tax": se_detail["total_se_tax"],
             "state_income_tax": state_tax,
-            "phaseout_warnings": phaseout_result["warnings"],
+            "warnings": warnings,
+            "phaseout_warnings": [],
         }
 
     def _rough_federal_tax(self, taxable_income: float, filing_status: str) -> float:
         """Federal tax estimate using 2025 tax brackets."""
-        if filing_status == "married_filing_jointly":
-            # 2025 MFJ brackets (actual IRS values)
+        if filing_status in {"married_filing_jointly", "qualifying_surviving_spouse"}:
             brackets = [
                 (23_850, 0.10),
                 (96_950, 0.12),
@@ -308,6 +418,16 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
                 (394_600, 0.24),
                 (501_050, 0.32),
                 (751_600, 0.35),
+                (float("inf"), 0.37),
+            ]
+        elif filing_status == "married_filing_separately":
+            brackets = [
+                (11_925, 0.10),
+                (48_475, 0.12),
+                (103_350, 0.22),
+                (197_300, 0.24),
+                (250_525, 0.32),
+                (375_800, 0.35),
                 (float("inf"), 0.37),
             ]
         elif filing_status == "head_of_household":
@@ -321,7 +441,6 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
                 (float("inf"), 0.37),
             ]
         else:
-            # Single / MFS brackets (2025)
             brackets = [
                 (11_925, 0.10),
                 (48_475, 0.12),
@@ -343,20 +462,19 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
 
         return tax
 
-    def _qualified_dividend_tax(
-        self, qualified_divs: float, ordinary_taxable: float, filing_status: str
-    ) -> float:
+    def _qualified_dividend_tax(self, qualified_divs: float, ordinary_taxable: float, filing_status: str) -> float:
         """Calculate tax on qualified dividends at preferential rates (0%/15%/20%)."""
         if qualified_divs <= 0:
             return 0
 
-        # 2025 thresholds for 0%/15%/20% qualified dividend rates
-        if filing_status == "married_filing_jointly":
-            zero_pct_limit = 96_700
-            fifteen_pct_limit = 600_050
-        else:  # single
-            zero_pct_limit = 48_350
-            fifteen_pct_limit = 533_400
+        thresholds = {
+            "single": (48_350, 533_400),
+            "married_filing_jointly": (96_700, 600_050),
+            "married_filing_separately": (48_350, 300_000),
+            "head_of_household": (64_750, 566_700),
+            "qualifying_surviving_spouse": (96_700, 600_050),
+        }
+        zero_pct_limit, fifteen_pct_limit = thresholds[filing_status]
 
         # The rate depends on where the dividends fall in the tax bracket stack
         total_taxable = ordinary_taxable + qualified_divs
@@ -380,6 +498,7 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
 
     def _rough_state_tax(self, agi: float, state: str, filing_status: str) -> float:
         """Calculate rough state income tax. Uses actual brackets for common states."""
+        state = state.upper().strip()
         if state in ("FL", "TX", "NV", "WA", "WY", "SD", "TN", "AK", "NH"):
             return 0  # No state income tax
 
@@ -448,8 +567,9 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
                 prev = limit
             return tax
 
-        # Default: rough 5% for other states
-        return agi * 0.05
+        raise TaxCalculationUnavailableError(
+            f"The limited fallback does not support {state or 'an unknown state'} state tax."
+        )
 
     def _save_result(self, profile: TaxProfile, result: dict):
         """Save calculation result to database."""
@@ -468,8 +588,27 @@ Mention the effective tax rate. End with the disclaimer that this is an estimate
                 input_snapshot=profile.to_json(),
                 result_data=json.dumps(safe_result, default=str),
                 warnings=json.dumps(result.get("warnings", [])),
+                calculation_status=result.get("calculation_status", "estimate_only"),
+                app_version=result.get("app_version"),
+                policy_version=result.get("policy_version"),
+                schema_version=result.get("schema_version", "1"),
+                input_hash=result.get("input_hash"),
             )
             db.add(calc)
             db.commit()
         finally:
             db.close()
+
+
+def _policy_version(engine: str) -> str:
+    """Return a reproducible local version or an explicit remote/fallback marker."""
+    if engine == "policyengine_local":
+        try:
+            return f"policyengine-us:{version('policyengine-us')}"
+        except PackageNotFoundError:
+            return "policyengine-us:unknown"
+    if engine == "policyengine_api":
+        return "policyengine-api:remote-unversioned"
+    if engine == "fallback":
+        return "taxsight-fallback:2025-v1"
+    return f"{engine}:unknown"

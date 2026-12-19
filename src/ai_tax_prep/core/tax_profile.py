@@ -1,75 +1,86 @@
 """Pydantic models representing a complete taxpayer profile."""
 
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+NonNegativeAmount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+FiniteAmount = Annotated[float, Field(allow_inf_nan=False)]
 
 
-class W2Income(BaseModel):
+class ProfileModel(BaseModel):
+    """Base profile model that keeps assignments inside the validated schema."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+
+class W2Income(ProfileModel):
     employer_name: str = ""
     employer_ein: str = ""
-    wages: float = 0.0
-    federal_withholding: float = 0.0
-    ss_wages: float = 0.0
-    ss_tax: float = 0.0
-    medicare_wages: float = 0.0
-    medicare_tax: float = 0.0
+    wages: NonNegativeAmount = 0.0
+    federal_withholding: NonNegativeAmount = 0.0
+    ss_wages: NonNegativeAmount = 0.0
+    ss_tax: NonNegativeAmount = 0.0
+    medicare_wages: NonNegativeAmount = 0.0
+    medicare_tax: NonNegativeAmount = 0.0
     state: str = ""
-    state_wages: float = 0.0
-    state_withholding: float = 0.0
+    state_wages: NonNegativeAmount = 0.0
+    state_withholding: NonNegativeAmount = 0.0
 
 
-class SelfEmploymentIncome(BaseModel):
+class SelfEmploymentIncome(ProfileModel):
     business_name: str = ""
-    gross_income: float = 0.0
-    expenses: float = 0.0
+    gross_income: NonNegativeAmount = 0.0
+    expenses: NonNegativeAmount = 0.0
 
     @property
     def net_income(self) -> float:
         return self.gross_income - self.expenses
 
 
-class InterestIncome(BaseModel):
+class InterestIncome(ProfileModel):
     payer_name: str = ""
-    amount: float = 0.0
+    amount: NonNegativeAmount = 0.0
     is_tax_exempt: bool = False
 
 
-class DividendIncome(BaseModel):
+class DividendIncome(ProfileModel):
     payer_name: str = ""
-    ordinary_dividends: float = 0.0
-    qualified_dividends: float = 0.0
+    ordinary_dividends: NonNegativeAmount = 0.0
+    qualified_dividends: NonNegativeAmount = 0.0
 
 
-class CapitalGain(BaseModel):
+class CapitalGain(ProfileModel):
     description: str = ""
     date_acquired: str = ""
     date_sold: str = ""
-    proceeds: float = 0.0
-    cost_basis: float = 0.0
+    proceeds: NonNegativeAmount = 0.0
+    cost_basis: NonNegativeAmount = 0.0
     is_long_term: bool = False
+    holding_period_determined: bool = False
 
     @property
     def gain_loss(self) -> float:
         return self.proceeds - self.cost_basis
 
 
-class RetirementIncome(BaseModel):
+class RetirementIncome(ProfileModel):
     source: str = ""
-    gross_distribution: float = 0.0
-    taxable_amount: float = 0.0
+    gross_distribution: NonNegativeAmount = 0.0
+    taxable_amount: NonNegativeAmount = 0.0
 
 
-class RentalIncome(BaseModel):
+class RentalIncome(ProfileModel):
     property_description: str = ""
-    gross_rent: float = 0.0
-    expenses: float = 0.0
+    gross_rent: NonNegativeAmount = 0.0
+    expenses: NonNegativeAmount = 0.0
 
     @property
     def net_income(self) -> float:
         return self.gross_rent - self.expenses
 
 
-class Income(BaseModel):
+class Income(ProfileModel):
     w2s: list[W2Income] = Field(default_factory=list)
     self_employment: list[SelfEmploymentIncome] = Field(default_factory=list)
     interest: list[InterestIncome] = Field(default_factory=list)
@@ -77,7 +88,7 @@ class Income(BaseModel):
     capital_gains: list[CapitalGain] = Field(default_factory=list)
     retirement: list[RetirementIncome] = Field(default_factory=list)
     rental: list[RentalIncome] = Field(default_factory=list)
-    other_income: float = 0.0
+    other_income: FiniteAmount = 0.0
     other_income_description: str = ""
 
     def total_wages(self) -> float:
@@ -111,13 +122,13 @@ class Income(BaseModel):
         return sum(w.state_withholding for w in self.w2s)
 
 
-class ItemizedDeductions(BaseModel):
-    medical_expenses: float = 0.0
-    state_local_taxes: float = 0.0
-    mortgage_interest: float = 0.0
-    charitable_cash: float = 0.0
-    charitable_noncash: float = 0.0
-    other_deductions: float = 0.0
+class ItemizedDeductions(ProfileModel):
+    medical_expenses: NonNegativeAmount = 0.0
+    state_local_taxes: NonNegativeAmount = 0.0
+    mortgage_interest: NonNegativeAmount = 0.0
+    charitable_cash: NonNegativeAmount = 0.0
+    charitable_noncash: NonNegativeAmount = 0.0
+    other_deductions: NonNegativeAmount = 0.0
 
     def total(self) -> float:
         return (
@@ -130,14 +141,14 @@ class ItemizedDeductions(BaseModel):
         )
 
 
-class Adjustments(BaseModel):
-    hsa_contributions: float = 0.0
-    ira_contributions: float = 0.0
-    student_loan_interest: float = 0.0
-    educator_expenses: float = 0.0
-    self_employment_tax_deduction: float = 0.0
-    self_employment_health_insurance: float = 0.0
-    alimony_paid: float = 0.0
+class Adjustments(ProfileModel):
+    hsa_contributions: NonNegativeAmount = 0.0
+    ira_contributions: NonNegativeAmount = 0.0
+    student_loan_interest: NonNegativeAmount = 0.0
+    educator_expenses: NonNegativeAmount = 0.0
+    self_employment_tax_deduction: NonNegativeAmount = 0.0
+    self_employment_health_insurance: NonNegativeAmount = 0.0
+    alimony_paid: NonNegativeAmount = 0.0
 
     def total(self) -> float:
         return (
@@ -151,38 +162,60 @@ class Adjustments(BaseModel):
         )
 
 
-class Dependent(BaseModel):
+class Dependent(ProfileModel):
     name: str = ""
     relationship: str = ""
-    age: int = 0
+    age: int = Field(default=0, ge=0, le=125)
     ssn_last_four: str = ""
-    months_lived_with_you: int = 12
+    months_lived_with_you: int = Field(default=12, ge=0, le=12)
 
 
-class PersonalInfo(BaseModel):
+class PersonalInfo(ProfileModel):
     first_name: str = ""
     last_name: str = ""
-    age: int = 0
+    age: int = Field(default=0, ge=0, le=125)
     filing_status: str = ""
     state_of_residence: str = ""
     dependents: list[Dependent] = Field(default_factory=list)
 
 
-class Payments(BaseModel):
-    federal_withholding: float = 0.0
-    state_withholding: float = 0.0
-    estimated_federal_payments: float = 0.0
-    estimated_state_payments: float = 0.0
+class Payments(ProfileModel):
+    """Tax payments, separated by source to avoid double counting.
+
+    ``federal_withholding`` and ``state_withholding`` remain the aggregate W-2
+    amounts for backwards compatibility. Withholding reported on non-W-2 forms
+    belongs in the corresponding ``other_*`` field.
+    """
+
+    federal_withholding: NonNegativeAmount = 0.0
+    state_withholding: NonNegativeAmount = 0.0
+    other_federal_withholding: NonNegativeAmount = 0.0
+    other_state_withholding: NonNegativeAmount = 0.0
+    estimated_federal_payments: NonNegativeAmount = 0.0
+    estimated_state_payments: NonNegativeAmount = 0.0
+
+    def total_federal_withholding(self) -> float:
+        return self.federal_withholding + self.other_federal_withholding
+
+    def total_state_withholding(self) -> float:
+        return self.state_withholding + self.other_state_withholding
 
 
-class TaxProfile(BaseModel):
+class InterviewState(ProfileModel):
+    """Persisted interview-only routing state stored in the profile JSON."""
+
+    selected_income_types: list[str] = Field(default_factory=list)
+
+
+class TaxProfile(ProfileModel):
     personal_info: PersonalInfo = Field(default_factory=PersonalInfo)
     income: Income = Field(default_factory=Income)
     adjustments: Adjustments = Field(default_factory=Adjustments)
     itemized_deductions: ItemizedDeductions = Field(default_factory=ItemizedDeductions)
     use_itemized: bool | None = None  # None = auto-optimize
     payments: Payments = Field(default_factory=Payments)
-    tax_year: int = 2025
+    interview_state: InterviewState = Field(default_factory=InterviewState)
+    tax_year: int = Field(default=2025, ge=2000, le=2100)
 
     def to_json(self) -> str:
         return self.model_dump_json(indent=2)

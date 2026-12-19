@@ -67,11 +67,7 @@ class TaxProfileRepository:
         self.db = db
 
     def get_by_session(self, session_id: str) -> TaxProfile | None:
-        return (
-            self.db.query(TaxProfile)
-            .filter(TaxProfile.session_id == session_id)
-            .first()
-        )
+        return self.db.query(TaxProfile).filter(TaxProfile.session_id == session_id).first()
 
     def update_profile_data(self, session_id: str, data: dict) -> None:
         profile = self.get_by_session(session_id)
@@ -119,17 +115,14 @@ class ChatRepository:
         self.db.refresh(msg)
         return msg
 
-    def get_messages(
-        self, session_id: str, limit: int | None = None
-    ) -> list[ChatMessage]:
-        query = (
-            self.db.query(ChatMessage)
-            .filter(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.id.asc())
-        )
+    def get_messages(self, session_id: str, limit: int | None = None) -> list[ChatMessage]:
+        base_query = self.db.query(ChatMessage).filter(ChatMessage.session_id == session_id)
         if limit:
-            query = query.limit(limit)
-        return query.all()
+            # Fetch the most recent N messages, then restore chronological
+            # order for prompt construction.
+            messages = base_query.order_by(ChatMessage.id.desc()).limit(limit).all()
+            return list(reversed(messages))
+        return base_query.order_by(ChatMessage.id.asc()).all()
 
     def get_total_tokens(self, session_id: str) -> int:
         messages = self.get_messages(session_id)

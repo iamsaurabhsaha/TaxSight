@@ -1,6 +1,5 @@
 """CLI interview command — interactive terminal interview loop."""
 
-
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -24,6 +23,7 @@ HELP_TEXT = """
   During the document upload step, type a file path to upload:
     ~/Documents/w2.png
     /path/to/1099.pdf
+  Extracted values are staged until you explicitly accept, correct, or reject them.
   Type 'done' when finished uploading.
 """
 
@@ -47,11 +47,13 @@ def run_interview(
         raise typer.Exit(1)
 
     console.print()
-    console.print(Panel(
-        f"[bold]TaxSight Interview[/bold] — {session.name} (Tax Year {session.tax_year})\n"
-        f"Type [bold]/help[/bold] for commands, [bold]/quit[/bold] to save and exit.",
-        border_style="blue",
-    ))
+    console.print(
+        Panel(
+            f"[bold]TaxSight Interview[/bold] — {session.name} (Tax Year {session.tax_year})\n"
+            f"Type [bold]/help[/bold] for commands, [bold]/quit[/bold] to save and exit.",
+            border_style="blue",
+        )
+    )
     console.print()
 
     # Initialize engine
@@ -77,16 +79,18 @@ def run_interview(
             # Empty input = done uploading (if documents were uploaded)
             doc_summary = engine._get_document_summary()
             if "No documents uploaded" not in doc_summary:
-                _finish_document_upload(engine)
-                break  # Exit interview loop — calculation already shown
+                if _finish_document_upload(engine):
+                    break
+                continue
             continue
 
         # "done" / "Done" also triggers document review
         if user_input.lower().strip() == "done":
             doc_summary = engine._get_document_summary()
             if "No documents uploaded" not in doc_summary:
-                _finish_document_upload(engine)
-                break
+                if _finish_document_upload(engine):
+                    break
+                continue
             # No docs, treat as regular input
 
         # Check for file paths on ANY income-related step (not just document_upload)
@@ -101,12 +105,19 @@ def run_interview(
                 continue
 
         # Handle slash commands
-        if user_input.startswith("/") and user_input.split()[0].lower() in ("/skip", "/back", "/status", "/help", "/quit", "/exit"):
+        if user_input.startswith("/") and user_input.split()[0].lower() in (
+            "/skip",
+            "/back",
+            "/status",
+            "/help",
+            "/quit",
+            "/exit",
+        ):
             command = user_input.lower().split()[0]
 
             if command == "/quit" or command == "/exit":
                 console.print("[dim]Progress saved. You can resume with:[/dim]")
-                console.print(f"  taxsight interview --name \"{session.name}\"")
+                console.print(f'  taxsight interview --name "{session.name}"')
                 break
 
             elif command == "/help":
@@ -132,6 +143,7 @@ def run_interview(
                 step = engine.get_current_step()
                 if step and step.skippable:
                     from ai_tax_prep.core.interview_steps import get_next_step
+
                     next_id = get_next_step(step.id, engine.profile)
                     if next_id:
                         engine.current_step_id = next_id
@@ -173,8 +185,12 @@ def run_interview(
         action = result["action"]
         if action == "complete":
             console.print()
-            # Auto-calculate and show results
-            _run_auto_calculate(engine, session)
+            # The core state machine reaches its terminal step before the
+            # calculation is attempted. Keep the session resumable unless the
+            # calculation itself succeeds.
+            _set_session_status(engine, "in_progress")
+            if _run_auto_calculate(engine, session):
+                _set_session_status(engine, "completed")
             break
 
         elif action == "next":
@@ -190,9 +206,7 @@ def _display_step_message(engine: InterviewEngine):
         return
 
     progress = engine.get_progress()
-    console.print(
-        f"[dim]({progress['progress_pct']}%) {step.category.upper()} — {step.title}[/dim]"
-    )
+    console.print(f"[dim]({progress['progress_pct']}%) {step.category.upper()} — {step.title}[/dim]")
 
     # Stream the response
     console.print()
@@ -229,7 +243,7 @@ def _handle_multi_upload(engine: InterviewEngine, raw_input: str):
 
     # Insert a newline between files at extension boundaries:
     # ".pdf /Users" becomes ".pdf\n/Users", ".png ~/Doc" becomes ".png\n~/Doc"
-    raw = re.sub(r'\.(pdf|png|jpg|jpeg|tiff|bmp|gif|webp)\s+(?=[/~])', r'.\1\n', raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\.(pdf|png|jpg|jpeg|tiff|bmp|gif|webp)\s+(?=[/~])", r".\1\n", raw, flags=re.IGNORECASE)
 
     # Split by newlines to get individual paths
     paths = [p.strip() for p in raw.split("\n") if p.strip()]
@@ -245,7 +259,7 @@ def _handle_multi_upload(engine: InterviewEngine, raw_input: str):
             not_found.append(p)
 
     if not valid_paths and not_found:
-        console.print(f"[red]File(s) not found:[/red]")
+        console.print("[red]File(s) not found:[/red]")
         for nf in not_found[:3]:
             console.print(f"  {nf}")
         console.print("[dim]Check the path and try again, or press Enter to skip.[/dim]")
@@ -254,8 +268,8 @@ def _handle_multi_upload(engine: InterviewEngine, raw_input: str):
     # Upload each file
     success_count = 0
     for file_path in valid_paths:
-        _handle_document_upload(engine, file_path)
-        success_count += 1
+        if _handle_document_upload(engine, file_path):
+            success_count += 1
 
     if not_found:
         console.print()
@@ -264,21 +278,23 @@ def _handle_multi_upload(engine: InterviewEngine, raw_input: str):
             console.print(f"  [dim]{nf}[/dim]")
 
     console.print()
-    console.print(f"[green]Processed {success_count} document(s) successfully.[/green]")
+    console.print(f"[green]Staged {success_count} document(s) for review.[/green]")
     console.print()
     console.print("[bold]Paste more file paths to upload, or press Enter to review and calculate your taxes.[/bold]")
 
 
-def _run_auto_calculate(engine: InterviewEngine, session):
-    """Auto-calculate taxes at the end of the interview and show results."""
-    from ai_tax_prep.tax.engine import TaxEngine
+def _run_auto_calculate(engine: InterviewEngine, session) -> bool:
+    """Calculate and display results; return whether calculation succeeded."""
     from ai_tax_prep.export.templates import format_currency
+    from ai_tax_prep.tax.engine import TaxEngine
 
     console.print(Panel("[bold]Calculating your tax estimate...[/bold]", border_style="green"))
 
+    calculation_succeeded = False
     try:
         tax_engine = TaxEngine(session_id=session.id)
         result = tax_engine.calculate(engine.profile)
+        calculation_succeeded = True
 
         federal_ro = result.get("federal_refund_or_owed", 0)
         state_ro = result.get("state_refund_or_owed", 0)
@@ -294,7 +310,9 @@ def _run_auto_calculate(engine: InterviewEngine, session):
         dividends = engine.profile.income.total_dividends()
         if dividends > 0:
             qual = engine.profile.income.total_qualified_dividends()
-            breakdown.append(f"  Dividends:                  {format_currency(dividends)} ({format_currency(qual)} qualified)")
+            breakdown.append(
+                f"  Dividends:                  {format_currency(dividends)} ({format_currency(qual)} qualified)"
+            )
         se = engine.profile.income.total_self_employment()
         if se > 0:
             breakdown.append(f"  Self-Employment:            {format_currency(se)}")
@@ -307,13 +325,17 @@ def _run_auto_calculate(engine: InterviewEngine, session):
         retirement = engine.profile.income.total_retirement()
         if retirement > 0:
             breakdown.append(f"  Retirement (taxable):       {format_currency(retirement)}")
-        breakdown.append(f"  [bold]Total Gross Income:        {format_currency(result.get('total_gross_income', 0))}[/bold]")
+        breakdown.append(
+            f"  [bold]Total Gross Income:        {format_currency(result.get('total_gross_income', 0))}[/bold]"
+        )
 
         breakdown.append("")
         breakdown.append("[bold underline]ADJUSTMENTS[/bold underline]")
         adj = engine.profile.adjustments
         if adj.student_loan_interest > 0:
-            breakdown.append(f"  Student Loan Interest:      {format_currency(adj.student_loan_interest)} (see note below)")
+            breakdown.append(
+                f"  Student Loan Interest:      {format_currency(adj.student_loan_interest)} (see note below)"
+            )
         if adj.hsa_contributions > 0:
             breakdown.append(f"  HSA Contributions:          {format_currency(adj.hsa_contributions)}")
         if adj.ira_contributions > 0:
@@ -324,40 +346,44 @@ def _run_auto_calculate(engine: InterviewEngine, session):
 
         breakdown.append("")
         breakdown.append("[bold underline]DEDUCTIONS[/bold underline]")
-        if result.get('itemizes'):
-            breakdown.append(f"  Method: Itemized")
+        if result.get("itemizes"):
+            breakdown.append("  Method: Itemized")
             breakdown.append(f"  Itemized Total:             {format_currency(result.get('itemized_total', 0))}")
         else:
-            breakdown.append(f"  Method: Standard Deduction")
+            breakdown.append("  Method: Standard Deduction")
             breakdown.append(f"  Standard Deduction:         {format_currency(result.get('standard_deduction', 0))}")
-        breakdown.append(f"  [bold]Taxable Income:            {format_currency(result.get('taxable_income', 0))}[/bold]")
+        breakdown.append(
+            f"  [bold]Taxable Income:            {format_currency(result.get('taxable_income', 0))}[/bold]"
+        )
 
         breakdown.append("")
         breakdown.append("[bold underline]FEDERAL TAX[/bold underline]")
         breakdown.append(f"  Income Tax:                 {format_currency(result.get('federal_income_tax', 0))}")
-        se_tax = result.get('se_tax_detail', {}).get('total_se_tax', 0)
+        se_tax = result.get("se_tax_detail", {}).get("total_se_tax", 0)
         if se_tax > 0:
             breakdown.append(f"  Self-Employment Tax:        {format_currency(se_tax)}")
-        breakdown.append(f"  [bold]Total Federal Tax:         {format_currency(result.get('total_federal_tax', 0))}[/bold]")
+        breakdown.append(
+            f"  [bold]Total Federal Tax:         {format_currency(result.get('total_federal_tax', 0))}[/bold]"
+        )
 
-        if result.get('eitc', 0) > 0 or result.get('child_tax_credit', 0) > 0:
+        if result.get("eitc", 0) > 0 or result.get("child_tax_credit", 0) > 0:
             breakdown.append("")
             breakdown.append("[bold underline]CREDITS[/bold underline]")
-            if result.get('eitc', 0) > 0:
+            if result.get("eitc", 0) > 0:
                 breakdown.append(f"  Earned Income Credit:       {format_currency(result['eitc'])}")
-            if result.get('child_tax_credit', 0) > 0:
+            if result.get("child_tax_credit", 0) > 0:
                 breakdown.append(f"  Child Tax Credit:           {format_currency(result['child_tax_credit'])}")
 
         breakdown.append("")
-        breakdown.append("[bold underline]STATE TAX ({0})[/bold underline]".format(result.get('state', '')))
+        breakdown.append("[bold underline]STATE TAX ({})[/bold underline]".format(result.get("state", "")))
         breakdown.append(f"  State Income Tax:           {format_currency(result.get('state_income_tax', 0))}")
 
         breakdown.append("")
         breakdown.append("[bold underline]PAYMENTS & WITHHOLDING[/bold underline]")
-        breakdown.append(f"  Federal Withheld (W-2):     {format_currency(result.get('federal_withholding', 0))}")
-        if result.get('estimated_federal_payments', 0) > 0:
+        breakdown.append(f"  Federal Withholding:        {format_currency(result.get('federal_withholding', 0))}")
+        if result.get("estimated_federal_payments", 0) > 0:
             breakdown.append(f"  Estimated Payments:         {format_currency(result['estimated_federal_payments'])}")
-        breakdown.append(f"  State Withheld (W-2):       {format_currency(result.get('state_withholding', 0))}")
+        breakdown.append(f"  State Withholding:          {format_currency(result.get('state_withholding', 0))}")
 
         breakdown.append("")
         breakdown.append("[bold underline]RESULT[/bold underline]")
@@ -395,14 +421,22 @@ def _run_auto_calculate(engine: InterviewEngine, session):
                 console.print(f"  [green]•[/green] {s['name']}{value}")
 
         console.print()
-        console.print("[dim]Disclaimer: This is an estimate for informational purposes only. Not professional tax advice.[/dim]")
+        console.print(
+            "[dim]Disclaimer: This is an estimate for informational purposes only. Not professional tax advice.[/dim]"
+        )
 
         # Interactive post-calculation prompts
         console.print()
-        gen_pdf = console.input("[bold green]Would you like to generate a PDF report? (yes/no):[/bold green] ").strip().lower()
+        gen_pdf = (
+            console.input("[bold green]Would you like to generate a PDF report? (yes/no):[/bold green] ")
+            .strip()
+            .lower()
+        )
         if gen_pdf in ("yes", "y"):
-            from ai_tax_prep.export.pdf_report import generate_report as gen_report
             from pathlib import Path
+
+            from ai_tax_prep.export.pdf_report import generate_report as gen_report
+
             output_path = Path(f"tax_report_{session.name}_{result['tax_year']}.pdf")
             with console.status("Generating PDF..."):
                 explanation = tax_engine.explain_results(result)
@@ -410,18 +444,30 @@ def _run_auto_calculate(engine: InterviewEngine, session):
             console.print(f"[green]PDF saved to:[/green] {output_path.absolute()}")
 
         console.print()
-        do_whatif = console.input("[bold green]Would you like to explore any what-if scenarios? (yes/no):[/bold green] ").strip().lower()
+        do_whatif = (
+            console.input("[bold green]Would you like to explore any what-if scenarios? (yes/no):[/bold green] ")
+            .strip()
+            .lower()
+        )
         if do_whatif in ("yes", "y"):
             _run_whatif_loop(tax_engine, engine.profile, session, format_currency)
 
         console.print()
         console.print("[bold]Thank you for using TaxSight![/bold]")
-        console.print("For feedback or questions: [link=https://www.linkedin.com/in/iamsaurabhsaha/]linkedin.com/in/iamsaurabhsaha[/link]")
+        console.print(
+            "For feedback or questions: [link=https://www.linkedin.com/in/iamsaurabhsaha/]linkedin.com/in/iamsaurabhsaha[/link]"
+        )
         console.print()
 
+        return True
+
     except Exception as e:
-        console.print(f"[red]Error calculating taxes:[/red] {e}")
-        console.print("You can try manually: taxsight calculate --name \"" + session.name + "\"")
+        if calculation_succeeded:
+            console.print(f"[yellow]The calculation succeeded, but a follow-up step failed:[/yellow] {e}")
+        else:
+            console.print(f"[red]Error calculating taxes:[/red] {e}")
+            console.print('You can try manually: taxsight calculate --name "' + session.name + '"')
+        return calculation_succeeded
 
 
 def _run_whatif_loop(tax_engine, profile, session, format_currency):
@@ -478,78 +524,235 @@ def _run_whatif_loop(tax_engine, profile, session, format_currency):
     console.print("[dim]Done exploring what-if scenarios.[/dim]")
 
 
-def _finish_document_upload(engine: InterviewEngine):
-    """Show document summary, ask quick questions, then calculate."""
-    docs = engine._get_document_summary()
-    if "No documents uploaded" in docs:
+def _set_session_status(engine: InterviewEngine, status: str) -> None:
+    """Persist CLI completion state without relying on the interview terminal step."""
+    from ai_tax_prep.db.repository import SessionRepository
+
+    db = engine._get_db()
+    try:
+        SessionRepository(db).update_status(engine.session_id, status)
+    finally:
+        db.close()
+
+
+def _parse_review_corrections(existing: dict, raw: str) -> dict:
+    """Merge JSON or ``field=value`` corrections into staged extracted data."""
+    import json
+
+    from ai_tax_prep.documents.parser import _safe_bool, _safe_float
+
+    raw = raw.strip()
+    if not raw:
+        raise ValueError("Enter at least one corrected field")
+
+    if raw.startswith("{"):
+        corrections = json.loads(raw)
+        if not isinstance(corrections, dict):
+            raise ValueError("Corrections JSON must be an object")
+    else:
+        separator = ";" if ";" in raw else ","
+        corrections = {}
+        for entry in raw.split(separator):
+            if "=" not in entry:
+                raise ValueError("Use field=value corrections separated by semicolons")
+            key, value = entry.split("=", 1)
+            key = key.strip()
+            if not key:
+                raise ValueError("Correction field names cannot be empty")
+            corrections[key] = value.strip()
+
+    merged = dict(existing)
+    for key, value in corrections.items():
+        current = existing.get(key)
+        if isinstance(current, bool):
+            merged[key] = _safe_bool(value, key)
+        elif isinstance(current, int) and not isinstance(current, bool):
+            number = _safe_float(value, key)
+            if not number.is_integer():
+                raise ValueError(f"{key} must be a whole number")
+            merged[key] = int(number)
+        elif isinstance(current, float):
+            merged[key] = _safe_float(value, key)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _review_and_apply_documents(engine: InterviewEngine, parser, documents: list[dict]) -> bool:
+    """Resolve every staged document; return false while any review remains open."""
+    for document in documents:
+        if document.get("applied") or document.get("review_status") == "rejected":
+            continue
+
+        document_id = document.get("id") or document.get("document_id")
+        status = document.get("review_status", "pending")
+
+        try:
+            if status in {"accepted", "corrected"}:
+                engine.profile = parser.apply_reviewed_document(document_id, engine.profile)
+                continue
+
+            if status != "pending":
+                console.print(
+                    f"[yellow]Document {document.get('original_filename', document_id)} "
+                    "has an unresolved review status.[/yellow]"
+                )
+                return False
+
+            filename = document.get("original_filename") or document_id
+            action = console.input(
+                f"[bold green]Review {filename}: accept, correct, reject, upload more, or later?[/bold green] "
+            ).strip()
+            normalized = action.lower()
+
+            cleaned_action = action.replace("\\ ", " ")
+            if _looks_like_file_path(cleaned_action):
+                _handle_document_upload(engine, cleaned_action)
+                return False
+            if normalized in {"upload", "upload more", "more"}:
+                console.print("[dim]Paste the additional document path to upload it.[/dim]")
+                return False
+            if normalized in {"", "no", "n", "later", "cancel"}:
+                console.print("[dim]Review is still pending; nothing was applied or calculated.[/dim]")
+                return False
+
+            if normalized in {"accept", "accepted", "yes", "y"}:
+                parser.review_document(document_id, "accept")
+                engine.profile = parser.apply_reviewed_document(document_id, engine.profile)
+                console.print(f"[green]Accepted and applied {filename}.[/green]")
+            elif normalized in {"correct", "correction", "edit"}:
+                raw_corrections = console.input(
+                    "[bold green]Enter corrections as field=value separated by semicolons, or as JSON:[/bold green] "
+                )
+                corrected_data = _parse_review_corrections(document.get("extracted_data", {}), raw_corrections)
+                parser.review_document(
+                    document_id,
+                    "correct",
+                    corrected_data=corrected_data,
+                )
+                engine.profile = parser.apply_reviewed_document(document_id, engine.profile)
+                console.print(f"[green]Corrected and applied {filename}.[/green]")
+            elif normalized in {"reject", "rejected"}:
+                parser.review_document(document_id, "reject")
+                console.print(f"[dim]Rejected {filename}; its values were not applied.[/dim]")
+            else:
+                console.print("[dim]Choose accept, correct, reject, upload more, or later.[/dim]")
+                return False
+        except (ValueError, TypeError, KeyError) as exc:
+            console.print(f"[red]Could not complete document review:[/red] {exc}")
+            return False
+
+    unresolved = [
+        document
+        for document in parser.get_documents()
+        if not document.get("applied") and document.get("review_status") != "rejected"
+    ]
+    if unresolved:
+        console.print(
+            f"[yellow]{len(unresolved)} document review(s) remain unresolved; calculation has not started.[/yellow]"
+        )
+        return False
+    return True
+
+
+def _finish_document_upload(engine: InterviewEngine) -> bool:
+    """Review staged documents and calculate only after every review resolves."""
+    from ai_tax_prep.documents.parser import DocumentParser
+
+    parser = DocumentParser(engine.session_id, engine.llm)
+    documents = parser.get_documents()
+    if not documents:
         console.print()
         console.print("[dim]No documents uploaded. Moving to manual entry...[/dim]")
         # Fall back to manual interview flow
         engine.current_step_id = "income_sources"
         engine._update_session_step("income_sources")
         _display_step_message(engine)
-        return
+        return False
 
-    # Show what we extracted
+    # Staged extraction is reference material only until each document is
+    # explicitly accepted or corrected below.
+    docs = engine._get_document_summary()
     console.print()
-    console.print(Panel(docs, title="Documents Uploaded", border_style="blue"))
+    console.print(Panel(docs, title="Documents Staged for Review", border_style="blue"))
     console.print()
 
-    # Quick confirmation
-    confirm = console.input("[bold green]Does this look correct? (yes/no/upload more):[/bold green] ").strip()
-    confirm_lower = confirm.lower()
-    if confirm_lower in ("no", "n"):
-        console.print("[dim]Paste corrected document paths or type /skip to enter manually.[/dim]")
-        return
-    if _looks_like_file_path(confirm.replace("\\ ", " ")):
-        _handle_document_upload(engine, confirm.replace("\\ ", " "))
-        return
-    if confirm_lower not in ("yes", "y", ""):
-        engine._save_message("user", confirm)
-        console.print("[dim]Noted.[/dim]")
+    if not _review_and_apply_documents(engine, parser, documents):
+        return False
 
     # Quick questions that documents can't answer
     console.print()
-    dependents = console.input("[bold green]Do you have any dependents? (yes/no):[/bold green] ").strip().lower()
-    if dependents in ("yes", "y"):
-        num = console.input("[bold green]How many, and their ages? (e.g., '2 kids, ages 5 and 8'):[/bold green] ").strip()
+    dependents = (
+        "already_recorded"
+        if engine.profile.personal_info.dependents
+        else console.input("[bold green]Do you have any dependents? (yes/no):[/bold green] ").strip().lower()
+    )
+    if dependents == "already_recorded":
+        console.print(
+            f"[dim]Keeping {len(engine.profile.personal_info.dependents)} dependent(s) already in the profile.[/dim]"
+        )
+    elif dependents in ("yes", "y"):
+        num = console.input(
+            "[bold green]How many, and their ages? (e.g., '2 kids, ages 5 and 8'):[/bold green] "
+        ).strip()
         engine._save_message("user", f"Dependents: {num}")
         # Parse basic dependent info
         import re
-        ages = re.findall(r'\b(\d{1,2})\b', num)
-        for i, age_str in enumerate(ages):
-            from ai_tax_prep.core.tax_profile import Dependent
-            engine.profile.personal_info.dependents.append(
-                Dependent(relationship="child", age=int(age_str))
-            )
+
+        age_text = re.split(r"\bages?\b", num, maxsplit=1, flags=re.IGNORECASE)
+        ages = re.findall(r"\b(\d{1,3})\b", age_text[-1])
+        if len(age_text) == 1 and len(ages) > 1 and int(ages[0]) == len(ages) - 1:
+            ages = ages[1:]
+        from ai_tax_prep.core.tax_profile import Dependent
+
+        try:
+            parsed_dependents = [Dependent(relationship="child", age=int(age_str)) for age_str in ages]
+        except ValueError as exc:
+            console.print(f"[red]Invalid dependent age:[/red] {exc}")
+            return False
+        engine.profile.personal_info.dependents.extend(parsed_dependents)
         engine._save_profile()
         console.print(f"[dim]Added {len(ages)} dependent(s).[/dim]")
 
     console.print()
-    deduction = console.input("[bold green]Standard deduction or itemized? (standard/itemized/auto):[/bold green] ").strip().lower()
+    deduction = (
+        console.input("[bold green]Standard deduction or itemized? (standard/itemized/auto):[/bold green] ")
+        .strip()
+        .lower()
+    )
     if deduction == "itemized":
         engine.profile.use_itemized = True
         console.print("[dim]Using itemized deductions.[/dim]")
         console.print()
         console.print("[dim]I'll need a few amounts:[/dim]")
         try:
-            salt = console.input("  State/local taxes paid (SALT, max $10K): $").strip()
+            salt = console.input("  Actual state/local taxes paid (SALT): $").strip()
             mortgage = console.input("  Mortgage interest: $").strip()
             charity = console.input("  Charitable donations: $").strip()
             from ai_tax_prep.documents.parser import _safe_float
-            engine.profile.itemized_deductions.state_local_taxes = min(_safe_float(salt), 10000)
-            engine.profile.itemized_deductions.mortgage_interest = _safe_float(mortgage)
-            engine.profile.itemized_deductions.charitable_cash = _safe_float(charity)
+
+            parsed_salt = _safe_float(salt, "state/local taxes")
+            parsed_mortgage = _safe_float(mortgage, "mortgage interest")
+            parsed_charity = _safe_float(charity, "charitable donations")
+            engine.profile.itemized_deductions.state_local_taxes = parsed_salt
+            engine.profile.itemized_deductions.mortgage_interest = parsed_mortgage
+            engine.profile.itemized_deductions.charitable_cash = parsed_charity
             total = engine.profile.itemized_deductions.total()
             console.print(f"[dim]Itemized total: ${total:,.2f}[/dim]")
         except (KeyboardInterrupt, EOFError):
-            pass
+            console.print("[dim]Itemized entry canceled; calculation has not started.[/dim]")
+            return False
+        except ValueError as exc:
+            console.print(f"[red]Invalid itemized amount:[/red] {exc}")
+            return False
     elif deduction == "auto":
         engine.profile.use_itemized = None
         console.print("[dim]Auto mode — I'll compare both and use whichever saves you more.[/dim]")
     else:
         engine.profile.use_itemized = False
-        console.print("[dim]Using standard deduction ($15,000 for single, $30,000 for MFJ).[/dim]")
+        console.print(
+            "[dim]Using the 2025 standard deduction ($15,750 single/MFS; $31,500 MFJ/QSS; $23,625 HOH).[/dim]"
+        )
 
     engine._save_profile()
 
@@ -557,9 +760,17 @@ def _finish_document_upload(engine: InterviewEngine):
     console.print()
     # Need session object for _run_auto_calculate
     from ai_tax_prep.core.session import SessionManager
+
     mgr = SessionManager()
     session = mgr.get_session(engine.session_id)
-    _run_auto_calculate(engine, session)
+    if not session:
+        console.print("[red]Session not found; calculation has not started.[/red]")
+        return False
+    if not _run_auto_calculate(engine, session):
+        _set_session_status(engine, "in_progress")
+        return False
+    _set_session_status(engine, "completed")
+    return True
 
 
 def _looks_like_file_path(text: str) -> bool:
@@ -581,8 +792,8 @@ def _looks_like_file_path(text: str) -> bool:
         return False
 
 
-def _handle_document_upload(engine: InterviewEngine, file_path: str):
-    """Handle a document upload during the interview."""
+def _handle_document_upload(engine: InterviewEngine, file_path: str) -> bool:
+    """Parse and stage a document without implying that values were applied."""
     from ai_tax_prep.documents.schemas import DOC_TYPE_NAMES
 
     console.print(f"\n[dim]Uploading {file_path}...[/dim]")
@@ -593,7 +804,7 @@ def _handle_document_upload(engine: InterviewEngine, file_path: str):
     if not result["success"]:
         console.print(f"[red]Error:[/red] {result['error']}")
         console.print("[dim]Try another file or type 'done' to continue.[/dim]")
-        return
+        return False
 
     doc_type = result["doc_type"]
     confidence = result["confidence"]
@@ -602,12 +813,13 @@ def _handle_document_upload(engine: InterviewEngine, file_path: str):
     conf_color = "green" if confidence >= 0.85 else "yellow" if confidence >= 0.6 else "red"
 
     console.print()
-    console.print(Panel(
-        f"[bold]Document:[/bold] {label}\n"
-        f"[bold]Confidence:[/bold] [{conf_color}]{confidence:.0%}[/{conf_color}]",
-        title="Extracted",
-        border_style="blue",
-    ))
+    console.print(
+        Panel(
+            f"[bold]Document:[/bold] {label}\n[bold]Confidence:[/bold] [{conf_color}]{confidence:.0%}[/{conf_color}]",
+            title="Staged Extraction",
+            border_style="blue",
+        )
+    )
 
     # Show key extracted fields
     if data:
@@ -619,12 +831,9 @@ def _handle_document_upload(engine: InterviewEngine, file_path: str):
                     console.print(f"  {key}: {value}")
 
     console.print()
-    if result.get("skipped"):
-        console.print("[dim]Skipped — supplemental document (data already captured from primary form).[/dim]")
-    else:
-        console.print("[green]Data applied to your profile.[/green]")
-
-        if result["needs_review"]:
-            console.print("[yellow]Low confidence — please verify the numbers above.[/yellow]")
+    console.print("[green]Extraction staged for review; no document values have been applied yet.[/green]")
+    if result.get("extraction_needs_review"):
+        console.print("[yellow]Low confidence — carefully verify the staged values.[/yellow]")
 
     console.print("[dim]Paste another file path, or press Enter to review & calculate.[/dim]")
+    return True

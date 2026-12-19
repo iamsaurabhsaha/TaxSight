@@ -66,7 +66,6 @@ DO NOT ask "are you ready?" or wait for confirmation. Go straight to the filing 
 
 IMPORTANT: Always refer to the tax year as {tax_year}. Never use any other year.
 """,
-
     "filing_status": """\
 The user should have already provided their filing status in response to the welcome message. \
 If they did, acknowledge it and move on. If not, ask them now.
@@ -77,7 +76,6 @@ Head of Household, Qualifying Surviving Spouse.
 Extract their filing status as one of: "single", "married_filing_jointly", \
 "married_filing_separately", "head_of_household", "qualifying_surviving_spouse"
 """,
-
     "personal_info": """\
 We only need two things to continue:
 1. Which state did you live in for most of {tax_year}? (for state tax calculation)
@@ -91,7 +89,6 @@ The user's filing status is: {filing_status}
 IMPORTANT: Do NOT ask for name, full date of birth, address, SSN, phone, email, or any other \
 personal identifying information. Only ask for state and age bracket (65+).
 """,
-
     "dependents": """\
 Ask the user if they have any dependents to claim.
 
@@ -106,7 +103,6 @@ If they have no dependents, that's fine — acknowledge and move on.
 
 Current profile: {profile_summary}
 """,
-
     "document_upload": """\
 Ask the user if they have tax documents to upload for {tax_year}.
 
@@ -128,7 +124,6 @@ If they don't have documents handy, type /skip to enter information manually.
 
 Keep it brief and friendly.
 """,
-
     "document_review": """\
 We've extracted data from the user's uploaded documents. Here's what we found:
 
@@ -143,7 +138,6 @@ If no documents were uploaded, just say we'll collect information manually and m
 
 Current profile: {profile_summary}
 """,
-
     "income_gaps": """\
 Based on the documents uploaded, we've captured the following income:
 
@@ -160,7 +154,6 @@ If they have additional income, collect the details.
 
 Current profile: {profile_summary}
 """,
-
     "income_sources": """\
 Ask the user what types of income they received in {tax_year}.
 
@@ -178,7 +171,6 @@ Let them list multiple. We'll go through each one in detail.
 
 Current profile: {profile_summary}
 """,
-
     "w2_income": """\
 Collect W-2 information from the user. This is W-2 #{w2_count}.
 
@@ -195,14 +187,12 @@ Make it conversational — don't just list "enter Box 1, Box 2..."
 
 Current profile: {profile_summary}
 """,
-
     "w2_more": """\
 The user just entered a W-2. Ask if they have another W-2 to enter \
 (from a second job, spouse's W-2 if filing jointly, etc.).
 
 Keep it brief — just a yes/no question.
 """,
-
     "self_employment_income": """\
 Collect self-employment / freelance income details.
 
@@ -216,7 +206,6 @@ Mention that self-employment tax (15.3%) applies in addition to income tax.
 
 Current profile: {profile_summary}
 """,
-
     "interest_income": """\
 Collect interest income details (1099-INT).
 
@@ -229,7 +218,6 @@ If the total is small (under $10), mention they still need to report it.
 
 Current profile: {profile_summary}
 """,
-
     "dividend_income": """\
 Collect dividend income details (1099-DIV).
 
@@ -240,7 +228,6 @@ Key fields:
 
 Current profile: {profile_summary}
 """,
-
     "capital_gains_income": """\
 Collect capital gains/losses details (1099-B).
 
@@ -257,7 +244,6 @@ They can enter individual transactions or a summary total. Either works for esti
 
 Current profile: {profile_summary}
 """,
-
     "retirement_income": """\
 Collect retirement distribution details (1099-R).
 
@@ -270,7 +256,6 @@ If they did a Roth conversion, note that.
 
 Current profile: {profile_summary}
 """,
-
     "rental_income": """\
 Collect rental property income details.
 
@@ -284,7 +269,6 @@ for this estimate, but a CPA can help optimize that.
 
 Current profile: {profile_summary}
 """,
-
     "other_income": """\
 Ask if they have any other income not yet covered:
 - Alimony received (if divorce finalized before 2019)
@@ -297,7 +281,6 @@ If nothing, that's fine — move on.
 
 Current profile: {profile_summary}
 """,
-
     "adjustments": """\
 The user has already provided their income information (see profile below). \
 DO NOT ask about income again — it has already been collected from their documents.
@@ -321,7 +304,6 @@ Ask which adjustments apply and collect amounts.
 Current profile:
 {profile_summary}
 """,
-
     "deductions_choice": """\
 Help the user decide between standard and itemized deductions.
 
@@ -340,7 +322,6 @@ Options: "standard", "itemized", or "auto" (we'll calculate both and pick the be
 
 Current profile: {profile_summary}
 """,
-
     "itemized_deductions": """\
 Collect itemized deduction details.
 
@@ -356,7 +337,6 @@ Collect amounts for each. Explain the SALT cap and medical threshold if relevant
 
 Current profile: {profile_summary}
 """,
-
     "credits": """\
 Help identify tax credits the user may qualify for.
 
@@ -373,7 +353,6 @@ Credits directly reduce tax owed (some are even refundable).
 
 Current profile: {profile_summary}
 """,
-
     "payments_withholding": """\
 Confirm and collect tax payment information.
 
@@ -387,7 +366,6 @@ Then ask:
 
 Current profile: {profile_summary}
 """,
-
     "review_summary": """\
 Present a clear summary of everything collected and ask the user to review it.
 
@@ -404,7 +382,6 @@ Mention they can use /back to go to any previous step.
 
 Current profile: {profile_summary}
 """,
-
     "complete": """\
 Let the user know the interview is complete!
 

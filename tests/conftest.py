@@ -24,8 +24,8 @@ def in_memory_db():
     """Create an in-memory SQLite database for testing."""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
-    db = Session()
+    session_factory = sessionmaker(bind=engine)
+    db = session_factory()
     yield db
     db.close()
 
@@ -110,6 +110,7 @@ def sample_profile_zero_income():
 @pytest.fixture
 def mock_llm_response():
     """Factory for mock LLM responses."""
+
     def _make(content="Mock response", json_content=None):
         mock = MagicMock()
         if json_content:
@@ -120,4 +121,5 @@ def mock_llm_response():
         mock.chat_stream.return_value = iter([content])
         mock.count_tokens.return_value = len(content) // 4
         return mock
+
     return _make

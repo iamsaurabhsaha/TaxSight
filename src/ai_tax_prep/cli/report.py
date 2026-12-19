@@ -1,5 +1,6 @@
 """CLI commands for tax calculation and PDF report generation."""
 
+import math
 from pathlib import Path
 
 import typer
@@ -15,6 +16,21 @@ from ai_tax_prep.tax.engine import TaxEngine
 console = Console()
 
 
+def _parse_scenario_value(value: str):
+    normalized = value.strip().lower()
+    if normalized in {"true", "yes", "y"}:
+        return True
+    if normalized in {"false", "no", "n"}:
+        return False
+    try:
+        number = float(value.strip().replace("$", "").replace(",", ""))
+    except ValueError:
+        return value.strip()
+    if not math.isfinite(number):
+        raise ValueError("Scenario values must be finite")
+    return number
+
+
 def run_calculate(session_name: str):
     """Run tax calculation for a session and display results."""
     manager = SessionManager()
@@ -26,7 +42,7 @@ def run_calculate(session_name: str):
     profile = manager.get_tax_profile(session.id)
     if not profile.personal_info.filing_status:
         console.print("[red]No tax profile data. Run the interview first:[/red]")
-        console.print(f"  taxsight interview --name \"{session_name}\"")
+        console.print(f'  taxsight interview --name "{session_name}"')
         raise typer.Exit(1)
 
     engine = TaxEngine(session_id=session.id)
@@ -120,9 +136,10 @@ def run_whatif(session_name: str, scenario: str):
         if "=" in part:
             key, value = part.strip().split("=", 1)
             try:
-                changes[key.strip()] = float(value.strip())
-            except ValueError:
-                changes[key.strip()] = value.strip()
+                changes[key.strip()] = _parse_scenario_value(value)
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/red]")
+                raise typer.Exit(2) from exc
 
     if not changes:
         console.print("[red]Invalid scenario format.[/red] Use: key=value,key2=value2")
@@ -132,26 +149,35 @@ def run_whatif(session_name: str, scenario: str):
         console.print("  use_itemized=true")
         raise typer.Exit(1)
 
-    with console.status("Running what-if scenario..."):
-        result = engine.what_if(profile, changes)
+    try:
+        with console.status("Running what-if scenario..."):
+            result = engine.what_if(profile, changes)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from exc
 
     diff = result["difference"]
 
     console.print()
-    console.print(Panel(
-        f"[bold]Changes applied:[/bold] {result['changes_applied']}\n\n"
-        f"Federal tax change: {format_currency(diff['federal_tax_change'])}\n"
-        f"State tax change: {format_currency(diff['state_tax_change'])}\n"
-        f"Total tax change: {format_currency(diff['total_tax_change'])}\n"
-        f"Refund change: {format_currency(diff['refund_change'])}",
-        title="What-If Results",
-        border_style="cyan",
-    ))
+    console.print(
+        Panel(
+            f"[bold]Changes applied:[/bold] {result['changes_applied']}\n\n"
+            f"Federal tax change: {format_currency(diff['federal_tax_change'])}\n"
+            f"State tax change: {format_currency(diff['state_tax_change'])}\n"
+            f"Total tax change: {format_currency(diff['total_tax_change'])}\n"
+            f"Refund change: {format_currency(diff['refund_change'])}",
+            title="What-If Results",
+            border_style="cyan",
+        )
+    )
 
     if diff["total_tax_change"] < 0:
-        console.print(f"\n[green]This scenario would save you {format_currency(abs(diff['total_tax_change']))} in taxes.[/green]")
+        console.print(
+            f"\n[green]This scenario would save you {format_currency(abs(diff['total_tax_change']))} in taxes.[/green]"
+        )
     elif diff["total_tax_change"] > 0:
-        console.print(f"\n[yellow]This scenario would increase your taxes by {format_currency(diff['total_tax_change'])}.[/yellow]")
+        increase = format_currency(diff["total_tax_change"])
+        console.print(f"\n[yellow]This scenario would increase your taxes by {increase}.[/yellow]")
     else:
         console.print("\n[dim]No change in total taxes.[/dim]")
 
@@ -161,7 +187,9 @@ def _display_results(result: dict):
     console.print()
 
     # Income table
-    table = Table(title=f"Tax Estimate — {result.get('tax_year', '')} ({result.get('filing_status', '').replace('_', ' ').title()})")
+    tax_year = result.get("tax_year", "")
+    filing_status = result.get("filing_status", "").replace("_", " ").title()
+    table = Table(title=f"Tax Estimate — {tax_year} ({filing_status})")
     table.add_column("", style="bold", width=35)
     table.add_column("Amount", justify="right", width=15)
 
@@ -173,9 +201,12 @@ def _display_results(result: dict):
     table.add_row("", "")
     table.add_row("[bold underline]DEDUCTIONS[/bold underline]", "")
     method = "Itemized" if result.get("itemizes") else "Standard"
-    table.add_row(f"Deduction ({method})", format_currency(
-        result.get("itemized_total", 0) if result.get("itemizes") else result.get("standard_deduction", 0)
-    ))
+    table.add_row(
+        f"Deduction ({method})",
+        format_currency(
+            result.get("itemized_total", 0) if result.get("itemizes") else result.get("standard_deduction", 0)
+        ),
+    )
 
     table.add_row("", "")
     table.add_row("[bold underline]TAXES[/bold underline]", "")
