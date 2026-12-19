@@ -1,3 +1,4 @@
+import { useModelStatus } from "./components/ModelStatus";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "./api";
@@ -65,6 +66,7 @@ function ConnectionScreen({ message, onRetry, onStart }: { message: string; onRe
 }
 
 export default function App() {
+  const connection = useModelStatus();
   const [sessions, setSessions] = useState<TaxSession[]>([]);
   const [privacy, setPrivacy] = useState<PrivacyInfo | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState(() => window.localStorage.getItem(SESSION_KEY) ?? "");
@@ -311,7 +313,7 @@ export default function App() {
     setShowOnboarding(window.localStorage.getItem(PRIVACY_KEY) !== "true");
   };
 
-  if (!destination) return <StartChat onOpen={target => void loadWorkspace(target)} />;
+  if (!destination) return <StartChat connection={connection} onOpen={target => void loadWorkspace(target)} />;
   if (loading) return <LoadingScreen />;
   if (fatalError) return <ConnectionScreen onStart={startOver} message={fatalError} onRetry={() => void loadWorkspace(destination)} />;
 
@@ -332,6 +334,7 @@ export default function App() {
 
   return (
     <AppShell
+      connection={connection}
       view={view}
       mode={mode}
       sessions={sessions}

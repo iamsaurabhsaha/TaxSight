@@ -40,6 +40,7 @@ from ai_tax_prep.documents.schemas import (
     Consolidated1099Data,
 )
 from ai_tax_prep.export.pdf_report import render_report
+from ai_tax_prep.llm.general import router as general_router
 from ai_tax_prep.tax.capabilities import assess_tax_profile
 from ai_tax_prep.tax.deductions import find_deductions_and_credits
 from ai_tax_prep.tax.engine import TaxCalculationUnavailableError, TaxEngine, financial_hash
@@ -506,6 +507,7 @@ def create_app() -> FastAPI:
         version=__version__,
         description="Local-only API adapter for the TaxSight graphical experience.",
     )
+    app.include_router(general_router, prefix=API_PREFIX)
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list({"localhost", "127.0.0.1", "[::1]", "testserver", settings.ui_host}),

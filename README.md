@@ -13,12 +13,37 @@ TaxSight asks **What would you like help with?** before opening a return.
 
 - **Prepare a tax return** starts or resumes a guided 2025 estimate.
 - **Complete a specific task** opens the appropriate tool after any required return setup.
-- **Ask a general tax question** uses a built-in federal guide with links to IRS resources.
-  It works without loading your returns, creating a profile or sending messages to an AI provider.
-  The guide covers ten topics. Other questions point to the IRS Interactive Tax Assistant.
+- **Ask a general tax question** uses local Ollama for typed questions and a built-in guide for
+  suggested topics. Neither path loads a return or requires a profile. The guide also works
+  when Ollama is offline. Each answer shows whether it came from the guide or a model.
 
 Use **Change topic** in the sidebar or **Topics** on a phone to switch paths.
 Switching out of the return closes its chat and discards unsaved conversation drafts.
+
+### Local answers and connection status
+
+The sidebar shows the provider, model and connection status above the privacy controls.
+The local check refreshes every 30 seconds while the tab is visible. “Connected” means
+Ollama responded and reported a compatible installed model. A model can still fail at generation
+time. Use the refresh icon to recheck. Remote providers show their configuration and require
+confirmation before a fixed connection test. General chat never sends questions to a cloud model.
+
+When you run `taxsight ui`, TaxSight reuses Ollama on the default loopback port or tries to
+start it locally if installed with models present. The managed process disables Ollama cloud
+access and stops with TaxSight. Set `TAX_PREP_AUTO_START_OLLAMA=false` to opt out.
+No models are downloaded. General chat prefers the configured model and otherwise uses the
+smallest compatible installed model if the default is missing. Set `TAX_PREP_MODEL=ollama/gemma3:12b`
+to pin that installed model across Ollama features. An explicitly specified missing model will
+show as missing. Document extraction and the CLI retain their own configured defaults.
+
+The current message and up to three prior exchanges provide context. TaxSight does not add
+general questions to the return database. Clearing the chat, refreshing or opening a return
+clears the conversation. Stop cancels the browser request. Processing may briefly continue
+locally. Model answers are informational and unverified. The resource links are selected by
+the app and do not imply the model browsed the linked pages.
+
+To restart, save edits, press Control+C in the TaxSight terminal and launch it again. Refresh
+the tab after restart. A browser refresh alone cannot update the running Python service.
 
 ## Tax chat
 

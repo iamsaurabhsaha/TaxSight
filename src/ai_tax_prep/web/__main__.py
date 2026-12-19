@@ -6,6 +6,7 @@ import webbrowser
 import uvicorn
 
 from ai_tax_prep.config.settings import get_settings
+from ai_tax_prep.llm.launcher import local_ollama
 
 
 def run_server(*, open_browser: bool | None = None) -> None:
@@ -18,12 +19,13 @@ def run_server(*, open_browser: bool | None = None) -> None:
         timer = threading.Timer(0.8, webbrowser.open, args=(url,))
         timer.daemon = True
         timer.start()
-    uvicorn.run(
-        "ai_tax_prep.web.app:app",
-        host=settings.ui_host,
-        port=settings.ui_port,
-        reload=False,
-    )
+    with local_ollama(settings):
+        uvicorn.run(
+            "ai_tax_prep.web.app:app",
+            host=settings.ui_host,
+            port=settings.ui_port,
+            reload=False,
+        )
 
 
 def main() -> None:

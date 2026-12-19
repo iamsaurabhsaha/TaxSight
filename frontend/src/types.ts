@@ -235,3 +235,12 @@ export interface SavingsQuestion {
   maximum: number | null;
   answer: "no" | "follow_up" | "checked" | null;
 }
+
+export interface ModelInfo {
+  local: boolean;
+  model: string | null;
+  provider: string;
+  status: "ready" | "configured" | "missing_key" | "offline" | "missing";
+}
+export interface ChatTurn { question: string; answer: string }
+export interface LocalAnswer { model: string; answer: string; business: boolean }

@@ -1,9 +1,11 @@
+import { ModelStatus, type ModelConnection } from "./ModelStatus";
 import { Icon } from "./Icon";
 import type { ReactNode } from "react";
 
 import type { CalculationMode, TaxSession, ViewName } from "../types";
 
 interface AppShellProps {
+  connection?: ModelConnection;
   children: ReactNode;
   busy?: boolean;
   view: ViewName;
@@ -27,7 +29,7 @@ const NAVIGATION: Array<{ id: ViewName; label: string; mobileLabel: string }> = 
 ];
 
 export function AppShell({
-  children, busy,
+  children, busy, connection,
   view,
   mode,
   sessions,
@@ -78,6 +80,7 @@ export function AppShell({
         </div>
 
         <div className="sidebar-footer">
+          <ModelStatus connection={connection} />
           <div className="local-status">
             <span className="status-dot" aria-hidden="true" />
             <span>
@@ -106,6 +109,7 @@ export function AppShell({
           {onStart && <button className="text-button" disabled={busy} onClick={onStart}>Topics</button>}
           <button className="text-button" disabled={busy} onClick={onNewReturn}>+ New</button>
         </header>
+        <ModelStatus connection={connection} compact />
         <main id="main-content" className="main-content" tabIndex={-1}>{children}</main>
       </div>
 

@@ -1,4 +1,10 @@
 // Public, federal topics only. No return data or user-supplied text goes to the IRS.
+export const businessGuide = {
+  title: "LLCs and expenses",
+  match: /\b(llcs?|business expenses?|business losses|schedule c|sole proprietor\w*|self.employ\w*)\b/i,
+  answer: "Forming an LLC alone doesn’t lower your tax rate. For a single owner using the default federal treatment, business results generally flow to the owner’s return. Ordinary and necessary costs of running a real business can reduce its taxable profit. Personal expenses don’t qualify. Startup costs and equipment may have different timing rules, and limits can apply to losses against other income. Are you already operating, or still getting started?",
+  path: "/publications/p334",
+};
 const topics = [
   {
     title: "Credits vs. deductions",
@@ -42,6 +48,7 @@ const topics = [
     answer: "A federal filing extension gives you more time to submit the return. The usual payment deadline still applies. Check the IRS instructions for how to request an extension and pay the amount you expect to owe.",
     path: "/filing/get-an-extension-to-file-your-tax-return",
   },
+  businessGuide,
   {
     title: "Documents to gather",
     match: /\b(documents?|paperwork|w-?2s?|1099\w*|forms? do i need)\b/i,

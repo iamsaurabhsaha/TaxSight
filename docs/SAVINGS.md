@@ -34,3 +34,12 @@ The limited fallback uses the ordinary nonfarm method in [Schedule SE](https://w
 and the current-year federal loss limit in [Schedule D](https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf).
 It does not model carryovers, special self-employment methods or state-specific loss rules.
 See [supported scope](SUPPORTED_SCOPE.md) for other limitations.
+
+## General questions about businesses
+
+The general chat uses a short local reference for LLC questions. Sources include
+[IRS Publication 334](https://www.irs.gov/publications/p334),
+[IRS guidance on single-member LLCs](https://www.irs.gov/businesses/small-businesses-self-employed/single-member-limited-liability-companies),
+[Schedule C loss limits](https://www.irs.gov/instructions/i1040sc) and
+[26 USC § 195 on start-up expenditures](https://www.law.cornell.edu/uscode/text/26/195).
+General answers cannot edit a return or apply an expense.

@@ -1,5 +1,8 @@
 import type {
   CalculationMode,
+  ChatTurn,
+  LocalAnswer,
+  ModelInfo,
   SavingsDecision,
   EstimateResult,
   PrivacyInfo,
@@ -68,6 +71,13 @@ function fileAsBase64(file: File): Promise<string> {
 }
 
 export const api = {
+  model: () => request<ModelInfo>("/api/model"),
+  testModel: () => request<{connected: boolean}>("/api/model/test", { method: "POST" }),
+  general: (question: string, history: ChatTurn[], signal: AbortSignal) =>
+    request<LocalAnswer>("/api/general-chat", {
+      method: "POST", body: JSON.stringify({question, history}), signal,
+    }),
+
   getPrivacy: () => request<PrivacyInfo>("/api/privacy"),
 
   listSessions: () => request<TaxSession[]>("/api/sessions"),

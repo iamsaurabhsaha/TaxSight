@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { answerTopic, topicNames } from "../lib/general";
+import { api, ApiError } from "../api";
+import { ModelStatus, type ModelConnection } from "./ModelStatus";
+import { answerTopic, businessGuide, topicNames } from "../lib/general";
 import type { ViewName } from "../types";
 import { Icon } from "./Icon";
 
 interface Props {
+  connection?: ModelConnection;
   onOpen: (view: ViewName) => void;
 }
 
@@ -22,12 +25,20 @@ const routes = [
 ] as const;
 
 type Route = "start" | typeof routes[number]["id"];
-type Exchange = { text: string; result: ReturnType<typeof answerTopic> };
+type Exchange = {
+  text: string;
+  result: ReturnType<typeof answerTopic>;
+  model?: string;
+  notice?: string;
+};
 
-export function StartChat({ onOpen }: Props) {
+export function StartChat({ onOpen, connection }: Props) {
   const [route, setRoute] = useState<Route>("start");
   const [history, setHistory] = useState<Exchange[]>([]);
   const [input, setInput] = useState("");
+  const [pending, setPending] = useState("");
+  const request = useRef<AbortController>();
+  const offline = connection && !connection.checking && connection.info?.status !== "ready";
   const [all, setAll] = useState(false);
   const [feedback, setFeedback] = useState("");
   const log = useRef<HTMLDivElement>(null);
@@ -36,7 +47,14 @@ export function StartChat({ onOpen }: Props) {
   const latest = history.at(-1);
   const question = general ? "What would you like to know about taxes?" :
     route === "task" ? "Which task would you like to work on?" : "What would you like help with?";
+  function cancel() {
+    request.current?.abort();
+    request.current = undefined;
+    setPending("");
+  }
+  useEffect(() => () => request.current?.abort(), []);
   const select = (next: Route) => {
+    cancel();
     setInput(""); setFeedback(""); setAll(false);
     if (next === "filing") onOpen("chat");
     else setRoute(next);
@@ -46,11 +64,11 @@ export function StartChat({ onOpen }: Props) {
     if (!area) return;
     const recent = area.querySelector<HTMLElement>(".general-exchange:last-of-type");
     area.scrollTop = general && recent ? recent.offsetTop - 4 : 0;
-  }, [route, history]);
+  }, [route, history, pending]);
 
-  function submit(text: string) {
+  async function submit(text: string, guideOnly = false) {
     const value = text.trim();
-    if (!value) return;
+    if (!value || request.current) return;
     setInput("");
     setFeedback("");
     if (/\b\d{3}[- ]?\d{2}[- ]?\d{4}\b/.test(value)) {
@@ -76,8 +94,39 @@ export function StartChat({ onOpen }: Props) {
       }
       setRoute("general");
     }
-    setHistory(items => [...items, { text: value, result: answerTopic(value) }].slice(-30));
     setAll(false);
+    const guide = answerTopic(value);
+    const append = (entry: Exchange) => setHistory(items => [...items, entry].slice(-30));
+    if (guideOnly || !connection || offline) {
+      append({ text: value, result: guide, notice: offline && !guideOnly ? "Local AI unavailable. Using the built-in guide." : undefined });
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(value);
+    const timer = window.setTimeout(() => controller.abort(), 135000);
+    try {
+      const turns = history.filter(item => !item.notice).slice(-3).map(item => ({
+        question: item.text, answer: item.result.answer,
+      }));
+      const reply = await api.general(value, turns, controller.signal);
+      if (request.current !== controller) return;
+      connection.setError("");
+      const source = reply.business ? businessGuide : guide;
+      append({ text: value, model: reply.model, result: { ...source, answer: reply.answer } });
+    } catch (error) {
+      if (request.current !== controller) return;
+      if (error instanceof ApiError && error.status === 422) {
+        setFeedback("Please rephrase without personal identifiers or instructions to the model.");
+        return;
+      }
+      connection.setError("Last reply failed");
+      void connection.refresh();
+      append({ text: value, result: guide, notice: "Local AI couldn’t finish. Showing the built-in guide." });
+    } finally {
+      window.clearTimeout(timer);
+      if (request.current === controller) { request.current = undefined; setPending(""); }
+    }
   }
 
   return <div className="app-shell chat-active start-shell">
@@ -95,10 +144,14 @@ export function StartChat({ onOpen }: Props) {
           </button>)}
         </nav>
       </div>
-      <div className="local-status"><Icon name="settings"/><span><strong>Private by default</strong><small>No account required</small></span></div>
+      <div className="sidebar-footer">
+        <ModelStatus connection={connection}/>
+        <div className="local-status"><Icon name="settings"/><span><strong>Private by default</strong><small>No account required</small></span></div>
+      </div>
     </aside>
     <main className="workspace">
       <div className="main-content">
+        <ModelStatus connection={connection} compact />
         <header className="chat-title">
           <h1>{general ? "General taxes" : route === "task" ? "Tax tasks" : "TaxSight"}</h1>
           <span>{general ? "US federal" : "Tax assistant"}</span>
@@ -112,7 +165,7 @@ export function StartChat({ onOpen }: Props) {
         <section className="conversation" aria-label="Tax assistant">
           <div className="conversation-bar">
             <h2>Conversation</h2>
-            {general && <button disabled={!history.length} onClick={() => {setHistory([]); setInput(""); setFeedback("");}}>
+            {general && <button disabled={!history.length && !pending} onClick={() => {cancel(); setHistory([]); setInput(""); setFeedback("");}}>
               <Icon name="clear" size={15}/>Clear chat</button>}
           </div>
           <div className="transcript" role="log" ref={log} aria-label="Chat history" tabIndex={0}>
@@ -131,34 +184,52 @@ export function StartChat({ onOpen }: Props) {
                   <div className="quick-replies">{tasks.map(task =>
                     <button key={task.view} onClick={() => onOpen(task.view)}>{task.label}</button>)}</div>
                 </>}
-                {general && <p>Ask about a federal tax topic or pick a suggestion. I use a local guide with IRS links. You can leave personal details out.</p>}
+                {general && <p>{connection?.info?.status === "ready"
+                  ? "Ask a question in your own words. Your local model sees only this question and recent messages here. Pick a suggested topic for a quick guide."
+                  : "Ask about a federal tax topic or pick a suggestion. The built-in guide works offline, and free-text questions can use local Ollama."}</p>}
               </div>
             </div>
-            {general && history.map(({text, result}, i) => <article className="general-exchange" key={i}>
+            {general && history.map(({text, result, model, notice}, i) => <article className="general-exchange" key={i}>
               <div className="my-reply">{text}</div>
               <div className="reply">
                 <span className="chat-avatar"><Icon name="savings" /></span>
                 <div className="reply-content"><strong>TaxSight</strong>
-                  <p>{result.answer}</p>
-                  <a className="chat-source" href={"https://www.irs.gov" + result.path} target="_blank" rel="noreferrer">Read IRS guidance ↗</a>
+                  <small className="answer-tag">{model ? "Local AI · " + model : "Built-in guide"}</small>
+                  {notice && <p className="answer-notice">{notice}</p>}
+                  <p>{model ? result.answer.replace(/\*{1,2}([^*\n]+)\*{1,2}/g, "$1") : result.answer}</p>
+                  {model && <small className="answer-warning">AI answers can be wrong. Check the rules for your tax year.</small>}
+                  <a className="chat-source" href={"https://www.irs.gov" + result.path} target="_blank" rel="noreferrer">{model ? "Related IRS resource" : "Read IRS guidance"} ↗</a>
+                  {result.path === businessGuide.path && <>
+                    <a className="chat-source" href="https://www.irs.gov/businesses/small-businesses-self-employed/single-member-limited-liability-companies" target="_blank" rel="noreferrer">Single-member LLCs ↗</a>
+                    <a className="chat-source" href="https://www.law.cornell.edu/uscode/text/26/195" target="_blank" rel="noreferrer">Startup costs ↗</a>
+                  </>}
                 </div>
               </div>
             </article>)}
-            {general && <div className="quick-replies topic-choices">
+            {general && pending && <article className="general-exchange">
+              <div className="my-reply">{pending}</div>
+              <div className="reply"><span className="chat-avatar"><Icon name="savings" /></span>
+                <div className="reply-content"><strong>TaxSight</strong>
+                  <p role="status">Thinking on this device… The first reply can take a minute.</p>
+                  <button className="text-button" onClick={() => { cancel(); setInput(pending); }}>Stop</button>
+                </div>
+              </div>
+            </article>}
+            {general && !pending && <div className="quick-replies topic-choices">
               {topicNames.filter(title => title !== latest?.result.title).slice(0, all ? undefined : 4).map(title =>
-                <button key={title} onClick={() => submit(title)}>{title}</button>)}
+                <button key={title} onClick={() => void submit(title, true)}>{title}</button>)}
               <button onClick={() => setAll(!all)}>{all ? "Fewer topics" : "All topics"}</button>
             </div>}
           </div>
           <footer className="chat-footer">
             {feedback && <p role="status">{feedback}</p>}
-            <form className="composer" onSubmit={event => { event.preventDefault(); submit(input); }}>
+            <form className="composer" onSubmit={event => { event.preventDefault(); void submit(input); }}>
               <input aria-label="Message TaxSight" autoComplete="off" spellCheck={false} maxLength={500} value={input}
                 placeholder={general ? "Ask a general tax question…" : "Describe your task or ask a question…"}
                 onChange={event => setInput(event.target.value)}/>
-              <button className="send-chat" disabled={!input.trim()} aria-label="Send message"><Icon name="send"/></button>
+              <button className="send-chat" disabled={!input.trim() || !!pending} aria-label="Send message"><Icon name="send"/></button>
             </form>
-            <small>Guided chat · Keep SSNs and bank details out of messages.</small>
+            <small>General chat stays local · Leave out SSNs and bank details.</small>
           </footer>
         </section>
       </div>

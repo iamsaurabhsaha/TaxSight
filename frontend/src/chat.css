@@ -303,3 +303,40 @@
   .start-shell .reply { margin-top: .6rem; }
   .route-choices button { padding-block: .62rem; }
 }
+
+/* Model availability is independent of the tax calculation mode. */
+.model-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  font-size: .78rem;
+  line-height: 1.35;
+  padding: .65rem .5rem .65rem .82rem;
+  border: 1px solid #ffffff20;
+  border-radius: 11px;
+  background: #ffffff08;
+}
+.model-state > div { min-width: 0; overflow-wrap: anywhere; }
+.model-state strong { display: flex; gap: .5rem; align-items: center; text-transform: capitalize; }
+.model-state i { width: 8px; height: 8px; border-radius: 50%; background: #f2bd76; box-shadow: 0 0 0 3px #f2bd7612; }
+.model-state[data-good=true] i { background: #a3df86; box-shadow: 0 0 0 3px #a3df861a; }
+.model-state span, .model-state small { display: block; margin-top: .1rem; margin-left: 1rem; }
+.model-state span { font-size: .74rem; }
+.model-state small { color: #d9b887; font-size: .7rem; }
+.model-state[data-good=true] small { color: #bfdaa6; }
+.model-state button { display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; color: inherit; border: 0; background: transparent; border-radius: 7px; }
+.model-state button:hover { background: #a4bbab36; }
+.model-state--mobile { display: none; }
+.answer-tag { color: #476356; margin-left: .6rem; font-size: .75rem; }
+.reply-content .answer-notice, .answer-warning { display: block; margin: .55rem 0; color: #83511b; font-size: .8rem; }
+.general-exchange .chat-source { display: inline-block; margin: .4rem .8rem 0 0; }
+@media (max-width: 900px) {
+  .model-state--mobile { display: flex; flex: none; font-size: .73rem; padding: 0 .4rem; border: none; color: var(--pine-900); }
+  .model-state--mobile > div { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+  .model-state--mobile span, .model-state--mobile small { margin: 0; font-size: .69rem; color: #84521a; }
+  .model-state--mobile[data-good=true] small, .model-state--mobile span { color: var(--pine-700); }
+  .model-state--mobile[data-good=true] i { background: #478349; }
+  .start-shell .model-state--mobile { margin-bottom: .45rem; }
+  .mobile-header + .model-state--mobile { padding-inline: 1rem; }
+}
