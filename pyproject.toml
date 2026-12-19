@@ -35,6 +35,11 @@ dependencies = [
 [project.optional-dependencies]
 policyengine = [
     "policyengine-us==1.786.5",
+    # policyengine-us 1.786.5 leaves these open. Newer releases (policyengine-core 3.49,
+    # spm-calculator 1.x) fail to load its parameters and variables, so pip installs would
+    # silently fall back to the limited estimate. Keep them matched to uv.lock.
+    "policyengine-core==3.31.0",
+    "spm-calculator==0.3.1",
 ]
 ocr = [
     "pdf2image>=1.17.0,<2",

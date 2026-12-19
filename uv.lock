@@ -1680,7 +1680,7 @@ name = "pexpect"
 version = "4.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "ptyprocess" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
 wheels = [
@@ -2577,7 +2577,9 @@ ocr = [
     { name = "pdf2image" },
 ]
 policyengine = [
+    { name = "policyengine-core" },
     { name = "policyengine-us" },
+    { name = "spm-calculator" },
 ]
 
 [package.metadata]
@@ -2590,6 +2592,7 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0,<2" },
     { name = "pdf2image", marker = "extra == 'ocr'", specifier = ">=1.17.0,<2" },
     { name = "pillow", specifier = ">=10.0.0" },
+    { name = "policyengine-core", marker = "extra == 'policyengine'", specifier = "==3.31.0" },
     { name = "policyengine-us", marker = "extra == 'policyengine'", specifier = "==1.786.5" },
     { name = "pydantic", specifier = ">=2.7.0,<3" },
     { name = "pydantic-settings", specifier = ">=2.3.0,<3" },
@@ -2602,6 +2605,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.9,<1" },
     { name = "rich", specifier = ">=13.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5.0" },
+    { name = "spm-calculator", marker = "extra == 'policyengine'", specifier = "==0.3.1" },
     { name = "sqlalchemy", specifier = ">=2.0.0,<3" },
     { name = "tiktoken", specifier = ">=0.7.0" },
     { name = "typer", specifier = ">=0.12.0,<1" },

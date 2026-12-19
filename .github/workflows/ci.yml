@@ -27,6 +27,20 @@ jobs:
       - run: uv run --no-sync ruff check src tests
       - run: uv run --no-sync pytest --cov=ai_tax_prep --cov-report=term-missing
 
+  pip-install:
+    # Mirrors the README's pip path, which resolves the newest allowed dependencies instead of
+    # uv.lock, so an upstream release that breaks local PolicyEngine is caught here.
+    name: pip install with PolicyEngine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e ".[policyengine]" pytest
+      - run: python -m pytest tests/unit/test_savings.py::test_installed_policyengine_integration
+      - run: taxsight version
+
   frontend-and-package:
     name: Frontend and wheel
     runs-on: ubuntu-latest

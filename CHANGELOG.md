@@ -22,6 +22,9 @@
   best-effort.
 - Storage problems now return an actionable message (HTTP 503), and the error screen distinguishes
   "service not running" from "service running but your data couldn't be opened"
+- `pip install -e ".[policyengine]"` pulled newer `policyengine-core` and `spm-calculator` releases that
+  can't load policyengine-us 1.786.5, so pip installs silently used the limited fallback. Both are now
+  pinned to the tested versions, and CI checks the pip path.
 
 ## 0.2.0
 
