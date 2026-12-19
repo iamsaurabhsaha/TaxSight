@@ -203,10 +203,13 @@ def ui(
     """Launch the private, loopback-only graphical interface."""
     settings = get_settings()
     browser_host = f"[{settings.ui_host}]" if ":" in settings.ui_host else settings.ui_host
-    console.print(f"[green]TaxSight is available locally at[/green] http://{browser_host}:{settings.ui_port}")
-    console.print("[dim]Keep this terminal open. Press Ctrl+C to stop TaxSight.[/dim]")
 
-    from ai_tax_prep.web.__main__ import run_server
+    from ai_tax_prep.web.__main__ import port_in_use, run_server
+
+    # When the port is busy, run_server explains why and exits; don't announce a URL first.
+    if not port_in_use(settings.ui_host, settings.ui_port):
+        console.print(f"[green]TaxSight is available locally at[/green] http://{browser_host}:{settings.ui_port}")
+        console.print("[dim]Keep this terminal open. Press Ctrl+C to stop TaxSight.[/dim]")
 
     run_server(open_browser=not no_open)
 

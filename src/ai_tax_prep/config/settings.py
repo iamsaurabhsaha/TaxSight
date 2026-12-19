@@ -1,6 +1,7 @@
 """Application settings with privacy-safe local defaults."""
 
 import ipaddress
+import logging
 import os
 from pathlib import Path
 from typing import Literal
@@ -10,6 +11,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_DIR = Path.home() / ".taxsight"
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODELS = {
     "anthropic": "anthropic/claude-sonnet-4-20250514",
@@ -141,7 +143,30 @@ class Settings(BaseSettings):
         # created. Never chmod a pre-existing custom parent such as /tmp, a
         # mounted volume, or another user-managed data directory.
         if os.name == "posix" and (directory_was_created or data_directory.expanduser() == APP_DIR):
-            data_directory.chmod(0o700)
+            restrict_permissions(data_directory, 0o700)
+
+
+def restrict_permissions(path: Path, mode: int) -> bool:
+    """Best-effort owner-only permissions for TaxSight's own files.
+
+    Some launchers (sandboxed terminals, AI coding agents, network or synced
+    folders) allow reading and writing but refuse ``chmod``. A refused
+    tightening must never stop the app from opening an otherwise usable store.
+    Returns True when the path already has, or now has, the requested mode.
+    """
+    try:
+        if (path.stat().st_mode & 0o777) == mode:
+            return True
+        path.chmod(mode)
+        return True
+    except OSError as exc:
+        logger.warning(
+            "TaxSight could not restrict permissions on %s (%s). Continuing; "
+            "check that only your account can read this folder.",
+            path,
+            exc.strerror or exc,
+        )
+        return False
 
 
 def get_settings() -> Settings:

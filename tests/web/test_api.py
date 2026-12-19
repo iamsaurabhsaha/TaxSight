@@ -404,3 +404,82 @@ def test_local_launcher_reuses_existing_service(monkeypatch, tmp_path):
         env = spawn.call_args.kwargs["env"]
         assert env["OLLAMA_NO_CLOUD"] == "1" and env["OLLAMA_HOST"] == "127.0.0.1:11434"
     spawn.return_value.terminate.assert_called_once()
+
+
+def test_returns_open_when_data_folder_refuses_chmod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Regression: a sandboxed launcher that refuses chmod used to turn every return request into a bare 500."""
+    from ai_tax_prep.config import settings as settings_module
+    from ai_tax_prep.db import database
+
+    data_dir = tmp_path / ".taxsight"
+    data_dir.mkdir(mode=0o755)
+    monkeypatch.setattr(settings_module, "APP_DIR", data_dir)
+    monkeypatch.setenv("TAX_PREP_DB_PATH", str(data_dir / "tax_prep.db"))
+    monkeypatch.setenv("TAX_PREP_PE_MODE", "disabled")
+
+    def refuse(self, mode, *, follow_symlinks=True):
+        raise PermissionError(1, "Operation not permitted", str(self))
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    for handle in ("_engine", "_SessionLocal", "_initialized_engine"):
+        monkeypatch.setattr(database, handle, None)
+
+    from ai_tax_prep.web.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        created = _create_return(test_client, "Sandboxed")
+        listed = test_client.get("/api/sessions")
+        detail = test_client.get(f"/api/sessions/{created['id']}")
+
+    assert listed.status_code == 200
+    assert [item["name"] for item in listed.json()] == ["Sandboxed"]
+    assert detail.status_code == 200
+    if database._engine is not None:
+        database._engine.dispose()
+
+
+def test_unusable_data_store_returns_actionable_message(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import sqlite3
+
+    def unavailable():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr("ai_tax_prep.core.session.init_db", unavailable)
+
+    response = client.get("/api/sessions")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "storage_unavailable"
+    assert "taxsight ui" in detail["message"]
+    # Guidance-only endpoints keep working without the data store.
+    assert client.get("/api/privacy").status_code == 200
+
+
+def test_locked_data_store_explains_other_window(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import sqlite3
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("ai_tax_prep.core.session.init_db", locked)
+
+    response = client.get("/api/sessions")
+
+    assert response.status_code == 503
+    assert "Another TaxSight window" in response.json()["detail"]["message"]
+
+
+def test_unexpected_errors_return_json_detail(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from ai_tax_prep.core.session import SessionManager
+
+    def broken(self, status=None):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(SessionManager, "list_sessions", broken)
+    client_without_raise = TestClient(client.app, raise_server_exceptions=False)
+
+    response = client_without_raise.get("/api/sessions")
+
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "internal_error"

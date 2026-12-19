@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "./api";
 import { AppShell } from "./components/AppShell";
+import { ConnectionScreen } from "./components/ConnectionScreen";
 import { StartChat } from "./components/StartChat";
 import { TaxChat } from "./components/TaxChat";
 import { Dashboard } from "./components/Dashboard";
@@ -33,7 +34,10 @@ function storedMode(): CalculationMode {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof ApiError || error instanceof Error) return error.message;
+  if (error instanceof ApiError) return error.message;
+  // fetch() rejects with a TypeError ("Failed to fetch", "Load failed") when nothing answers.
+  if (error instanceof TypeError) return "TaxSight’s local service didn’t respond. Make sure the Terminal window running TaxSight is still open.";
+  if (error instanceof Error) return error.message;
   return "Something unexpected happened. Your saved return was not changed.";
 }
 
@@ -43,24 +47,6 @@ function LoadingScreen() {
       <span className="brand-mark brand-mark--large" aria-hidden="true">T</span>
       <strong>Opening your local workspace</strong>
       <span>TaxSight is reading data stored on this device.</span>
-    </main>
-  );
-}
-
-function ConnectionScreen({ message, onRetry, onStart }: { message: string; onRetry: () => void; onStart: () => void }) {
-  return (
-    <main className="connection-screen">
-      <a className="brand-lockup" href="#connection-title">
-        <span className="brand-mark" aria-hidden="true">T</span><span>TaxSight</span>
-      </a>
-      <section className="panel">
-        <span className="connection-screen__symbol" aria-hidden="true">···</span>
-        <p className="eyebrow">Local service unavailable</p>
-        <h1 id="connection-title">The private TaxSight service isn’t responding.</h1>
-        <p>{message}</p>
-        <p>Start the local web service, then retry. No return data was sent elsewhere.</p>
-        <button className="button button--primary" type="button" onClick={onRetry}>Try again</button> <button className="text-button" onClick={onStart}>Start here</button>
-      </section>
     </main>
   );
 }
@@ -78,6 +64,7 @@ export default function App() {
   const [destination, setDestination] = useState<ViewName | null>(null);
   const [busy, setBusy] = useState(false);
   const [fatalError, setFatalError] = useState("");
+  const [fatalReachable, setFatalReachable] = useState(false);
   const [notice, setNotice] = useState("");
   const [operationError, setOperationError] = useState("");
 
@@ -108,6 +95,7 @@ export default function App() {
         await refreshDetail(preferred.id);
       }
     } catch (error) {
+      setFatalReachable(error instanceof ApiError);
       setFatalError(errorMessage(error));
     } finally {
       setLoading(false);
@@ -315,10 +303,10 @@ export default function App() {
 
   if (!destination) return <StartChat connection={connection} onOpen={target => void loadWorkspace(target)} />;
   if (loading) return <LoadingScreen />;
-  if (fatalError) return <ConnectionScreen onStart={startOver} message={fatalError} onRetry={() => void loadWorkspace(destination)} />;
+  if (fatalError) return <ConnectionScreen onStart={startOver} message={fatalError} reachable={fatalReachable} onRetry={() => void loadWorkspace(destination)} />;
 
   if (showOnboarding || !detail) {
-    if (!privacy) return <ConnectionScreen onStart={startOver} message="Privacy configuration could not be loaded." onRetry={() => void loadWorkspace(destination)} />;
+    if (!privacy) return <ConnectionScreen onStart={startOver} message="Privacy configuration could not be loaded." reachable onRetry={() => void loadWorkspace(destination)} />;
     return (
       <>
         {operationError && <div className="global-message global-message--error" role="alert">{operationError}</div>}

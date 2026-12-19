@@ -10,7 +10,12 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import sessionmaker
 
-from ai_tax_prep.config.settings import get_settings
+from ai_tax_prep.config.settings import get_settings, restrict_permissions
+
+
+class DatabaseStateError(RuntimeError):
+    """The local database exists but is not in a state TaxSight can safely open."""
+
 
 _engine = None
 _SessionLocal = None
@@ -102,7 +107,7 @@ def init_db() -> None:
                 missing_tables = _BASE_TABLES - tables
                 if missing_tables:
                     missing = ", ".join(sorted(missing_tables))
-                    raise RuntimeError(
+                    raise DatabaseStateError(
                         "TaxSight found an incomplete legacy database; "
                         f"missing tables: {missing}. Restore a backup before retrying."
                     )
@@ -122,7 +127,7 @@ def init_db() -> None:
                 elif not has_any_upgrade_marker:
                     inferred_revision = "0001_initial"
                 else:
-                    raise RuntimeError(
+                    raise DatabaseStateError(
                         "TaxSight found a partially upgraded database. Your data was not changed; "
                         "restore the pre-upgrade backup or contact support before retrying."
                     )
@@ -134,7 +139,7 @@ def init_db() -> None:
 
         settings = get_settings()
         if os.name == "posix" and settings.db_path.exists():
-            settings.db_path.chmod(0o600)
+            restrict_permissions(settings.db_path, 0o600)
         _initialized_engine = engine
 
 

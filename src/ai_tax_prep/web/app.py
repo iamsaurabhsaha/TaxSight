@@ -6,7 +6,9 @@ import base64
 import binascii
 import importlib.util
 import json
+import logging
 import re
+import sqlite3
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import OperationalError as SQLAlchemyOperationalError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ai_tax_prep import __version__
@@ -31,7 +34,7 @@ from ai_tax_prep.core.tax_profile import (
     TaxProfile,
     W2Income,
 )
-from ai_tax_prep.db.database import get_session_factory
+from ai_tax_prep.db.database import DatabaseStateError, get_session_factory
 from ai_tax_prep.db.models import CalculationResult
 from ai_tax_prep.documents.parser import DocumentParser
 from ai_tax_prep.documents.schemas import (
@@ -47,6 +50,7 @@ from ai_tax_prep.tax.engine import TaxCalculationUnavailableError, TaxEngine, fi
 from ai_tax_prep.tax.savings import apply_savings_amount, savings_questions
 
 API_PREFIX = "/api"
+logger = logging.getLogger(__name__)
 ALLOWED_UPLOAD_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CALCULATION_MODES = {"local", "external"}
 
@@ -487,6 +491,28 @@ def _save_checked(manager: SessionManager, session_id: str, profile: TaxProfile,
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+STORAGE_UNAVAILABLE_MESSAGE = (
+    "TaxSight is running but can't open its local data folder (~/.taxsight by default). "
+    "Quit every TaxSight window, then start it again from Terminal with `taxsight ui` "
+    "or by double-clicking Start-TaxSight.command. Sandboxed launchers, such as AI coding "
+    "assistants, can block access to that folder."
+)
+STORAGE_LOCKED_MESSAGE = (
+    "Another TaxSight window is using your local data right now. Quit the other TaxSight windows, then try again."
+)
+UNEXPECTED_ERROR_MESSAGE = (
+    "TaxSight hit an unexpected error while handling that request. "
+    "Details were printed in the Terminal window running TaxSight."
+)
+
+
+def _storage_problem(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": {"code": "storage_unavailable", "message": message}},
+    )
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configured_origin_host = f"[{settings.ui_host}]" if ":" in settings.ui_host else settings.ui_host
@@ -536,6 +562,29 @@ def create_app() -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.exception_handler(DatabaseStateError)
+    async def database_state_error(_request: Request, exc: DatabaseStateError) -> JSONResponse:
+        logger.error("TaxSight database needs attention: %s", exc)
+        return _storage_problem(str(exc))
+
+    @app.exception_handler(PermissionError)
+    @app.exception_handler(SQLAlchemyOperationalError)
+    @app.exception_handler(sqlite3.OperationalError)
+    async def storage_unavailable(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("TaxSight could not use its local data store for %s", request.url.path, exc_info=exc)
+        if "locked" in str(exc).lower():
+            return _storage_problem(STORAGE_LOCKED_MESSAGE)
+        return _storage_problem(STORAGE_UNAVAILABLE_MESSAGE)
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        # Starlette still re-raises after this response, so uvicorn prints the
+        # full traceback in the terminal that is running TaxSight.
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": {"code": "internal_error", "message": UNEXPECTED_ERROR_MESSAGE}},
+        )
 
     @app.get(f"{API_PREFIX}/health")
     def health() -> dict[str, Any]:
