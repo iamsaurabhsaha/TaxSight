@@ -7,6 +7,123 @@ PolicyEngine calculation, and clearly labeled what-if scenarios.
 > **Important:** TaxSight provides informational estimates. It does not prepare, sign, transmit,
 > or e-file a tax return, and it is not a substitute for a tax professional or filing software.
 
+## Install and run
+
+TaxSight runs entirely on your own computer. You need about 2 GB of free disk space, an internet
+connection for the one-time install, and Python 3.11, 3.12 or 3.13. Tested on macOS and Linux.
+Windows should work with the PowerShell commands below but is not tested in CI.
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/iamsaurabhsaha/TaxSight.git
+cd TaxSight
+```
+
+No Git? Choose **Code → Download ZIP** on GitHub, unzip it, and open a terminal in that folder.
+
+### 2. Install
+
+Choose **one** of the two options. Both install TaxSight and the local PolicyEngine tax engine into a
+private `.venv` folder inside the project. Nothing is installed system-wide.
+
+**Option A — uv (recommended).** It's fast and uses the exact tested versions from `uv.lock`. It also
+downloads a suitable Python if you don't have one.
+
+```bash
+# Install uv once (macOS/Linux). On macOS you can also use: brew install uv
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+uv sync --frozen --extra policyengine
+```
+
+On Windows, install uv with
+`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`, then run the
+same `uv sync` command.
+
+**Option B — pip.** Check your Python first with `python3 --version`. It must be 3.11–3.13.
+
+```bash
+# macOS / Linux
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[policyengine]"
+```
+
+```powershell
+# Windows (PowerShell)
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[policyengine]"
+```
+
+The first install downloads the tax engine and can take a few minutes.
+
+### 3. Launch
+
+```bash
+# Option A (uv)
+uv run taxsight ui
+
+# Option B (pip), with the .venv activated
+taxsight ui
+```
+
+TaxSight opens **http://127.0.0.1:8765** in your browser. Keep the terminal window open while you
+use it, and press **Ctrl+C** in that window to stop TaxSight. Use `taxsight ui --no-open` to start it
+without opening a browser.
+
+On macOS you can instead double-click **`Start-TaxSight.command`** in Finder after installing. If
+macOS blocks it the first time, right-click it and choose **Open**. If it isn't executable, run
+`chmod +x Start-TaxSight.command` once.
+
+Launch TaxSight from a regular terminal or Finder. Some sandboxed tools, including AI coding
+assistants that run commands for you, can block access to TaxSight's data folder, and then returns
+won't open.
+
+### 4. Optional: local AI with Ollama
+
+You don't need an AI model for manual entry, savings checks, estimates or PDF reports. A local model
+adds answers to typed general tax questions and reads uploaded tax documents. TaxSight only talks to a
+model on your own machine unless you explicitly allow external services.
+
+1. Install Ollama from [ollama.com/download](https://ollama.com/download).
+2. Download a model:
+   ```bash
+   ollama pull llama3.1        # default model for questions and text documents
+   ollama pull gemma3:12b      # optional: also reads photos and scans of forms (gemma3:4b for 8–16 GB RAM)
+   ```
+3. To use a model other than `llama3.1`, create a file named `.env` in the TaxSight folder (the folder you
+   launch from) containing:
+   ```dotenv
+   TAX_PREP_MODEL=ollama/gemma3:12b
+   ```
+4. Restart TaxSight. The sidebar shows **Local · Ollama** with the model name and **Connected**.
+
+If Ollama is installed with at least one model but isn't running, `taxsight ui` starts it and stops it
+again when TaxSight exits. Set `TAX_PREP_AUTO_START_OLLAMA=false` to opt out.
+
+Optional OCR for scanned PDFs needs Tesseract (`brew install tesseract` on macOS) and the OCR extra:
+`uv sync --frozen --extra policyengine --extra ocr` or `pip install -e ".[ocr,policyengine]"`.
+
+### Updating
+
+```bash
+git pull
+uv sync --frozen --extra policyengine      # or, with pip: pip install -e ".[policyengine]"
+```
+
+Then stop TaxSight (Ctrl+C) and launch it again. Refreshing the browser tab alone keeps running the
+old version. TaxSight upgrades its database automatically on the next launch. Copy your data folder
+first if you want a backup.
+
+### Where your data lives
+
+Returns are stored in `~/.taxsight/tax_prep.db` (`%USERPROFILE%\.taxsight` on Windows). To back up,
+quit TaxSight and copy that folder. To remove all TaxSight data, quit TaxSight and delete the folder.
+To try TaxSight without touching your real data, run
+`TAX_PREP_DB_PATH="$PWD/.test-data/demo.db" taxsight ui`.
+
 ## Choose a starting point
 
 TaxSight asks **What would you like help with?** before opening a return.
@@ -98,29 +215,6 @@ See [the screening rules and limitations](docs/SAVINGS.md).
 - Calculation provenance: app, policy, schema, input hash, engine, and warnings
 - Typed, non-persistent what-if scenarios
 - Real database migrations, Python and frontend lockfiles, and automated release checks
-
-## Quick start
-
-TaxSight supports Python 3.11 through 3.13.
-
-```bash
-# From the project directory containing pyproject.toml
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[policyengine]"
-
-# Opens the private interface at http://127.0.0.1:8765
-taxsight ui
-```
-
-The built interface is included in the package, so Node.js is not needed to run TaxSight. To start
-without opening a browser window, use `taxsight ui --no-open`.
-On macOS, after installation in this folder’s `.venv`, double-click `Start-TaxSight.command`.
-The first launch can migrate an existing database. Back up existing returns before upgrading.
-For a separate test workspace, run `TAX_PREP_DB_PATH="$PWD/.test-data/demo.db" taxsight ui`.
-
-TaxSight starts in device-only mode. Manual entry and local tax calculation do not require an LLM.
-Document extraction and the conversational CLI use local Ollama by default.
 
 ## The local workflow
 
@@ -248,6 +342,8 @@ Copy `.env.example` to `.env`. The most important settings are:
 | Setting | Default | Purpose |
 |---|---:|---|
 | `TAX_PREP_LLM_PROVIDER` | `ollama` | Document/interview model provider |
+| `TAX_PREP_MODEL` | `ollama/llama3.1` | Model to use, e.g. `ollama/gemma3:12b` |
+| `TAX_PREP_AUTO_START_OLLAMA` | `true` | Start a local Ollama with `taxsight ui` if needed |
 | `TAX_PREP_PE_MODE` | `local` | `local`, `api`, or `disabled` calculation |
 | `TAX_PREP_ALLOW_EXTERNAL_SERVICES` | `false` | Required consent gate for all remote services |
 | `TAX_PREP_DB_PATH` | `~/.taxsight/tax_prep.db` | Local SQLite database |
@@ -257,6 +353,21 @@ Copy `.env.example` to `.env`. The most important settings are:
 | `TAX_PREP_STORE_DOCUMENT_PATHS` | `false` | Full source-path retention |
 
 Cloud provider keys are needed only when that provider is explicitly selected.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| **TaxSight couldn't open your returns** (Local data unavailable) | TaxSight is running but can't use `~/.taxsight`. Quit every TaxSight window and launch it again from a regular terminal or `Start-TaxSight.command`, not from a sandboxed tool. Check that the folder belongs to your account: `ls -ld ~/.taxsight`. |
+| **The private TaxSight service isn't responding** | The TaxSight terminal was closed or stopped. Launch it again, then choose **Try again**. |
+| `Port 8765 is already in use, so TaxSight did not start.` | Another copy, often an older one, is still running. Press Ctrl+C in its terminal. On macOS, `lsof -nP -iTCP:8765 -sTCP:LISTEN` shows its process ID; stop it with `kill <PID>`. Or use another port: `TAX_PREP_UI_PORT=8766 taxsight ui`. |
+| New features or fixes don't appear after `git pull` | Stop TaxSight with Ctrl+C, launch it again, then refresh the tab. |
+| Sidebar shows **Offline** or **Model missing** next to Ollama | Install Ollama, run `ollama pull llama3.1`, then select the refresh icon. General questions fall back to the built-in guide meanwhile. |
+| **Local PolicyEngine unavailable · limited fallback available** | The tax engine isn't installed in this environment. Re-run the install step with `--extra policyengine` or `".[policyengine]"`. |
+| `Start-TaxSight.command` says *Install TaxSight in .venv first* | Run step 2 in this folder first. |
+| `requires-python` or version errors during install | Use Python 3.11–3.13, or use Option A (uv), which downloads a suitable Python for you. |
+
+When something else goes wrong, the terminal running TaxSight prints the details.
 
 ## Development
 
